@@ -1,0 +1,108 @@
+{
+  "profile": {
+    "major": "소프트웨어",
+    "gpa": 3.7,
+    "gpa_scale": 4.5,
+    "career": "신입",
+    "experience_years": 0,
+    "skills": [
+      "SQL"
+    ],
+    "certificates": [
+      "SQLD"
+    ],
+    "projects": [],
+    "preferences": {
+      "employment_type": [
+        "정규직",
+        "인턴"
+      ]
+    }
+  },
+  "hits": [
+    {
+      "posting_id": 1,
+      "posting_job_id": 101,
+      "company": "예시기업",
+      "company_size": "중견기업",
+      "sector": "민간",
+      "source_url": null,
+      "role": "데이터 분석",
+      "location": null,
+      "career": "신입",
+      "employment_type": "정규직",
+      "experienced_min_years": null,
+      "experienced_max_years": null,
+      "excerpt": "SQL 활용이 필수 / Python 프로젝트 경험을 우대"
+    },
+    {
+      "posting_id": 1,
+      "posting_job_id": 102,
+      "company": "예시기업",
+      "company_size": "중견기업",
+      "sector": "민간",
+      "source_url": null,
+      "role": "마케팅",
+      "location": null,
+      "career": "신입",
+      "employment_type": "채용연계형 인턴",
+      "experienced_min_years": null,
+      "experienced_max_years": null,
+      "excerpt": "콘텐츠 기획 경험이 필수"
+    }
+  ],
+  "analysis": {
+    "status": "ok",
+    "answer": "데이터 분석 지원 요건을 확인하세요.",
+    "sources": [
+      {
+        "posting_id": 1,
+        "posting_job_id": 101,
+        "company": "예시기업",
+        "company_size": "중견기업",
+        "sector": "민간",
+        "source_url": null,
+        "role": "데이터 분석",
+        "location": null,
+        "career": "신입",
+        "employment_type": "정규직",
+        "experienced_min_years": null,
+        "experienced_max_years": null,
+        "excerpt": "SQL 활용이 필수 / Python 프로젝트 경험을 우대"
+      }
+    ],
+    "checks": [
+      {
+        "kind": "required",
+        "name": "SQL",
+        "evidence": "SQL 활용이 필수",
+        "result": "met"
+      },
+      {
+        "kind": "preferred",
+        "name": "Python 프로젝트 경험",
+        "evidence": "Python 프로젝트 경험을 우대",
+        "result": "unknown"
+      }
+    ],
+    "stats": null
+  },
+  "roadmap": {
+    "status": "ok",
+    "answer": "준비 순서를 확인하세요.",
+    "steps": [
+      {
+        "order": 1,
+        "action": "확인",
+        "name": "Python 프로젝트 경험"
+      }
+    ],
+    "certificates": []
+  },
+  "stats": {
+    "skill": "SQL",
+    "matched": 1,
+    "total": 2,
+    "rate": 0.5
+  }
+}
