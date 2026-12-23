@@ -1,5 +1,6 @@
 """잡코리아 공개 공고 한 건 → 선택한 포지션의 B 파서 입력. DB 쓰기 없음."""
 import argparse
+from hashlib import sha256
 import json
 import re
 from datetime import datetime, timezone, timedelta
@@ -108,7 +109,7 @@ def table_rows(detail):
         headers = [re.sub(r"\s+", "", h) for h in rows[0]]
         def column(names):
             return next((i for i,h in enumerate(headers) if h in names), None)
-        role = column(("모집부문","모집분야","모집직무","직무","채용분야","포지션"))
+        role = column(("모집부문","모집분야","모집직무","직무","채용분야","포지션","포지션명"))
         duties = column(("담당업무","주요업무","업무내용","직무내용"))
         area = column(("근무지역","근무지","근무장소"))
         required = column(("자격요건","지원자격","필수요건","자격요건및우대사항","지원자격및우대사항"))
@@ -123,6 +124,51 @@ def table_rows(detail):
                 conditions += "\n[우대사항] " + row[preferred]
             yield [row[role],row[duties] if duties is not None else "",conditions,
                    row[area] if area is not None else ""]
+
+
+def _location(work):
+    """근무지 주소에서 시도와 시군구만 남긴다. 여러 지역이면 임의로 고르지 않는다."""
+    locations = set()
+    aliases = {"경기도":"경기", "충청남도":"충남", "충청북도":"충북",
+               "경상남도":"경남", "경상북도":"경북", "전라남도":"전남",
+               "전라북도":"전북", "전북특별자치도":"전북", "제주특별자치도":"제주",
+               "강원도":"강원", "강원특별자치도":"강원", "세종특별자치시":"세종"}
+    work = work or {}
+    for entry in (work.get("workplace") or work).get("locationAttributes") or []:
+        address = (entry.get("address") or entry.get("fullAddress") or "").strip()
+        parts = address.removeprefix("대한민국").split()
+        if not parts:
+            continue
+        region = aliases.get(parts[0], re.sub(r"(특별시|광역시)$","",parts[0]))
+        if region not in "서울 부산 대구 인천 광주 대전 울산 세종 경기 강원 충북 충남 전북 전남 경북 경남 제주".split():
+            continue
+        result = [region]
+        for part in parts[1:3]:
+            if not re.fullmatch(r"[가-힣]+[시군구]",part):
+                break
+            result.append(part)
+        locations.add(" ".join(result))
+    return next(iter(locations)) if len(locations)==1 else None
+
+
+def _split_rows(page, rows):
+    if len(rows)<2:
+        return page
+    parent, = page["positions"]
+    positions = {}
+    for label,duties,conditions,place in rows:
+        role = re.sub(r"\s*\(\s*(?:경력|신입)[^()]*\)\s*$","",label).strip()
+        if not role or role not in page["titles"][0]:
+            raise ValueError("직무 표와 모집 직무명이 일치하지 않아 검토 필요")
+        # 표 순서가 달라져도 같은 직무에 동일한 내부 식별자를 사용한다.
+        pid = parent+"_"+sha256(role.encode()).hexdigest()[:16]
+        if pid in positions:
+            raise ValueError("중복 직무명으로 분리 불가")
+        positions[pid] = dict(page["positions"][parent], positionTitle=role,
+                              section=[label,"[담당업무]",duties,"[자격요건 및 우대사항]",conditions],
+                              place=place)
+    return dict(page,positions=positions,count=len(positions),selected=None,rows=rows,
+                legacy_text="",titles=[p["positionTitle"] for p in positions.values()])
 
 
 def _legacy(stream, number, read_frame):
@@ -150,12 +196,15 @@ def _legacy(stream, number, read_frame):
         raise ValueError("상세 본문 부족")
     pid = base["jobHubId"]
     types = [e["employmentType"] for e in overview["employments"]]
-    pos = dict(positionTitle=fields[0], overview={"employmentTypes":types})
-    return dict(number=number, selected=pid, company=base["post"]["postingCompanyName"],
+    pos = dict(positionTitle=fields[0], overview={"employmentTypes":types},workCondition=base.get("workCondition"))
+    page = dict(number=number, selected=pid, company=base["post"]["postingCompanyName"],
+                always=recruitment.get("alwaysHire"), close_on_hire=recruitment.get("closeOnHire"),
+                posted_until=base["post"].get("postingEndAt"),
                 title=base["title"], titles=fields, count=1, status=base["statusType"],
                 period={"from":recruitment.get("applicationStartAt"),"to":recruitment.get("applicationEndAt")},
                 positions={pid:pos}, rows=[], legacy_text=text if len(text)>=100 else "",
                 image_urls=images, images=len(images), legacy=True)
+    return _split_rows(page,list(table_rows(body)))
 
 
 def inspect_page(html, url, read_frame=None):
@@ -189,6 +238,7 @@ def inspect_page(html, url, read_frame=None):
     home = (options.get("homepageApplicationOption") or {}).get("url")
     text = "\n".join(d.get_text("\n",strip=True) for d in details)
     return dict(number=number, selected=selected, company=company, title=meta["postingTitle"], titles=titles,
+                always=data["reception"].get("alwaysHire"),close_on_hire=data["reception"].get("closeOnHire"),
                 homepage=home, description=text,
                 image_urls=[i["src"] for d in details for i in d.select("img[src]")],
                 count=meta["positionCount"], status=meta["statusType"], period=period,
@@ -200,6 +250,9 @@ def prepare(page, row=None, now=None):
     selected = page["selected"]
     if selected not in page["positions"]:
         raise ValueError("선택한 포지션 ID가 없습니다.")
+    pos = page["positions"][selected]
+    if pos.get("section"):
+        return _draft(page,pos["positionTitle"],pos["place"],pos["section"],now)
     if page.get("single_text") and page["count"] == 1:
         draft = _draft(page,page["positions"][selected]["positionTitle"],None,
                        [page["title"],page["single_text"]],now)
@@ -244,10 +297,15 @@ def _draft(page, role, area, lines, now):
     start, end = [datetime.fromisoformat(page["period"][k]).astimezone(KST)
                   if page["period"].get(k) else None for k in ("from", "to")]
     now = now or datetime.now(KST)
+    if end and end.date().isoformat()=="2070-01-01":
+        end = None
+    posted_until = page.get("posted_until")
+    expired = posted_until and datetime.fromisoformat(posted_until).astimezone(KST) <= now
+    ongoing = page.get("always") is True or page.get("close_on_hire") is True
     closed = None
-    if end and end < now:
+    if expired or (end and end <= now) or page["status"] in ("CLOSED","EXPIRED"):
         closed = True
-    elif page["status"] == "POSTING" and start and start <= now and end:
+    elif page["status"] == "POSTING" and start and start <= now and (end or ongoing):
         closed = False
     types = p["overview"]["employmentTypes"]
     employment = {"PERMANENT": "정규직", "CONTRACT": "계약직", "INTERN": "인턴"}.get(
@@ -259,7 +317,7 @@ def _draft(page, role, area, lines, now):
                 application_start=start.date().isoformat() if start else None,
                 deadline=end.date().isoformat() if end else None, is_closed=closed, raw_text=raw,
                 position=dict(source_position_id=selected, position_title=title, role=role.strip(),
-                              location=area or None, employment_type=employment,
+                              location=area or _location(p.get("workCondition")), employment_type=employment,
                               source_url=base if page.get("legacy") else base+"?positionId="+selected))
 
 

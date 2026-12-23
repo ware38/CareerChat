@@ -8,7 +8,7 @@ from unittest.mock import Mock
 from ingestion.parse_job import analyze, reconcile
 from datetime import datetime
 
-from ingestion.jobkorea import identify, prepare, to_posting, KST
+from ingestion.jobkorea import identify, prepare, to_posting, KST, _location, _split_rows
 
 
 class JobKoreaTest(unittest.TestCase):
@@ -19,6 +19,45 @@ class JobKoreaTest(unittest.TestCase):
                          rows=[["개발", "서버", "SQL 필수", "서울"], ["개발", "서버", "Java 필수", "부산"]],
                          period={"from": "2026-12-01T00:00:00+09:00", "to": "2027-01-10T01:00:00+09:00"},
                          status="POSTING")
+
+    def test_region_from_workplace(self):
+        attributes = [{"address":"대한민국 서울특별시 마포구 양화로 10"}]
+        work = dict(locationAttributes=attributes)
+        self.assertEqual(_location(work),"서울 마포구")
+        self.assertEqual(_location(dict(workplace=work)),"서울 마포구")
+        attributes.append({"fullAddress":"경기도 성남시 분당구 판교역로 235"})
+        self.assertIsNone(_location(work))
+        attributes.pop(0)
+        self.assertEqual(_location(work),"경기 성남시 분당구")
+
+    def test_open_ended(self):
+        now = datetime(2026,12,24,tzinfo=KST)
+        for end in (None,"2070-01-01T00:00:00+09:00"):
+            self.page["period"]["to"] = end
+            self.assertIsNone(prepare(self.page,now=now)["is_closed"])
+            for flag in ("always","close_on_hire"):
+                draft = prepare(dict(self.page,**{flag:True}),now=now)
+                self.assertIsNone(draft["deadline"])
+                self.assertIs(draft["is_closed"],False)
+        page = dict(self.page,always=True,posted_until="2026-12-20T00:00:00+09:00")
+        self.assertTrue(prepare(page,now=now)["is_closed"])
+        self.assertTrue(prepare(dict(self.page,status="CLOSED",always=True),now=now)["is_closed"])
+        self.assertIsNone(prepare(dict(self.page,always=True),now=datetime(2026,11,1,tzinfo=KST))["is_closed"])
+
+    def test_split_shared_id(self):
+        page = dict(self.page,legacy=True,titles=["기획/Backend Developer"])
+        rows = [["Backend Developer (경력 3 ~ 15년)","서버","SQL",""],
+                ["기획 (경력 5 ~ 10년)","기획서","PRD",""]]
+        split = _split_rows(page,rows)
+        self.assertEqual(split["positions"],_split_rows(page,rows[::-1])["positions"])
+        self.assertEqual(split["count"],2)
+        for pid in split["positions"]:
+            draft = prepare(dict(split,selected=pid))
+            self.assertEqual(draft["position"]["source_url"],draft["source_url"])
+            self.assertEqual("SQL" in draft["raw_text"],"3 ~ 15년" in draft["raw_text"])
+            self.assertNotEqual("SQL" in draft["raw_text"],"PRD" in draft["raw_text"])
+        with self.assertRaises(ValueError):
+            _split_rows(page,rows*2)
 
     def test_url(self):
         self.assertEqual(identify("https://www.jobkorea.co.kr/Recruit/GI_Read/123?sc=1&positionId=abc"),
