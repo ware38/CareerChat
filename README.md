@@ -4,6 +4,26 @@ CareerChat은 사용자에게 맞는 채용공고를 추천하고, 지원 조건
 
 ## 첫 실행
 
+현재 [v3 함수 명세](examples/career_api_v3/CareerChat_API_v3.md)와 A 담당 공고 적재·검색은 저장소 루트에서 다음과 같이 확인한다.
+
+```sh
+python -m pip install -r requirements-a.txt
+python -m ingestion.demo
+python -m unittest discover -s tests -v
+```
+
+데모는 임시 SQLite에 가상 공고를 두 번 넣고 포지션 ID와 조회 결과를 확인한다. 실제 서버에 연결하지 않는다. 입력 JSON을 따로 확인하려면 `python -m ingestion.demo 경로.json`을 쓴다.
+
+### A 담당 개발 DB
+
+1. 빈 PostgreSQL DB에 pgvector를 설치하고 [v3 SQL](database/schema_v3.sql)을 한 번 실행한다. 접속 문자열은 프로세스 환경변수 DATABASE_URL에 설정한다. 코드가 .env 파일을 자동으로 읽지 않는다.
+2. 단일 포지션 HTML의 경우 `ingestion.page.from_html(html, url, parse_posting)`에 B의 파서를 전달한다. 공개 페이지의 JSON-LD에 JobPosting과 identifier가 있어야 한다. 원격 다운로드와 사이트별 수집기는 별도다. 여러 직무가 나오면 포지션 ID를 직접 대응시켜야 한다.
+3. 수집 JSON에 source_site, source_posting_id, source_url, title, company, raw_text와 jobs를 넣는다. 각 job은 source_position_id와 요건별 원문 evidence가 필요하다. 확인한 접수 상태만 is_closed에 기록한다. 예시의 내부 정수 ID는 사용하지 않는다.
+4. `python -m ingestion.load 경로.json` 또는 `ingestion.load.save_posting(data)`로 적재한다. 한 공고 단위로 커밋하며 기존 공고의 같은 문서를 다시 적재하면 문단과 요건을 재생성한다. 기존 문단의 임베딩도 재생성이 필요하다. 부분 발췌는 selected_source_position_id를 표시하고 전체 공고와 섞지 않는다.
+5. `rag.jobs`에서 search_jobs, get_job_detail, get_skill_stats를 가져온다. 현재는 문자열 검색과 선호 순위 정렬을 제공한다. 검색은 접수 상태가 확인된 공고만, 상세와 통계는 과거·미확인 자료도 포함한다. 통계는 현재 적재된 표본 기준이며 검수된 자료만 사용한다.
+
+### 이전 v1 연동 예제
+
 Python 3.10 이상에서 저장소 루트의 다음 명령으로 연동 예제를 확인합니다.
 
 ```sh
