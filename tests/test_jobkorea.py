@@ -1,4 +1,7 @@
 import unittest
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from ingestion.batch import collect
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -22,6 +25,25 @@ class JobKoreaTest(unittest.TestCase):
                          ("123", "abc"))
         with self.assertRaises(ValueError):
             identify("https://example.org/Recruit/GI_Read/123")
+
+    def test_batch(self):
+        page = dict(self.page, count=2, titles=["개발(서울)", "개발(부산)"])
+        page["positions"]["abc"]["positionId"] = "abc"
+        catalog = dict(source_site="jobkorea", source_posting_id="123", company="예시",
+                       jobs=[dict(source_position_id="def", position_title="개발(부산)",
+                                  source_url="https://www.jobkorea.co.kr/Recruit/GI_Read/123?positionId=def")])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(collect(page, root)["missing_ids"], 1)
+            rows = collect(page, root, catalog)["positions"]
+            self.assertEqual([r["status"] for r in rows], ["unchanged", "created"])
+            self.assertEqual(rows[1]["source"], "catalog")
+            saved = (root / "123_abc.json").read_bytes()
+            page["title"] = "새 공고명"
+            self.assertEqual(collect(page, root)["positions"][0]["status"], "changed-review")
+            self.assertEqual((root / "123_abc.json").read_bytes(), saved)
+            with self.assertRaises(ValueError):
+                collect(page, root, dict(catalog, company="다른 기업"))
 
     def test_select(self):
         draft = prepare(self.page, now=datetime(2026, 12, 23, tzinfo=KST))

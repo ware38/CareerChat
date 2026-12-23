@@ -30,6 +30,12 @@ python -m unittest discover -s tests -v
 4. `python -m database.smoke data/processed/파일명.json`으로 임시 검증한다. 검수 후 `python -m ingestion.index_job data/processed/파일명.json`으로 문단과 테스트 질문을 임베딩한다. 벡터는 data/processed에 캐시된다. 같은 명령에 `--save`를 붙이면 새 포지션만 저장하고 검색을 검증한다. 기존의 ingestion.load는 임베딩 없이 적재하며 재적재 시 기존 문단과 벡터를 교체한다.
 5. `search_jobs("IT 관련 자격", semantic=True)`는 동일 모델의 벡터가 있는 접수 중 포지션을 대상으로 선호 점수와 코사인 유사도를 적용하고 가장 관련된 근거를 excerpt로 반환한다. semantic 기본값은 False다. 유사도는 합격 확률이 아니다.
 
+### 여러 포지션 수집
+
+`python -m ingestion.batch "공고 URL 1" "공고 URL 2"`는 같은 공고 번호를 한 번만 읽는다. 단일 공고는 저장한 HTML을 `--html 파일경로`로 지정할 수 있다. 확인한 외부 ID 목록이 있으면 `--catalog 파일경로`를 추가한다. URL, 기업, 공고 번호, 직무명을 검사하며 보조 목록의 ID는 별도 검수 대상이다.
+
+data/raw 아래 공고별 manifest.json에서 html과 catalog 출처, 미확인 ID 수를 확인한다. 기존 입력은 덮어쓰지 않는다. changed-review 또는 review는 수동 확인한다. 분석에는 공고번호_포지션ID.json만 사용한다. 이 단계는 DB나 OpenAI를 호출하지 않는다.
+
 ### 이전 v1 연동 예제
 
 Python 3.10 이상에서 저장소 루트의 다음 명령으로 연동 예제를 확인합니다.

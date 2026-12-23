@@ -90,7 +90,13 @@ def inspect_page(html, url):
     for match in re.finditer(r'\{"positionId":"[^"]+","positionTitle":', stream):
         obj = json.JSONDecoder().raw_decode(stream[match.start():])[0]
         positions[obj["positionId"]] = obj
-    return dict(number=number, selected=selected, company=company, title=meta["postingTitle"],
+    titles = []
+    for match in re.finditer(r'"workFields":\[', stream):
+        names = json.JSONDecoder().raw_decode(stream[match.end()-1:])[0]
+        if len(names) == meta["positionCount"] and all(p["positionTitle"] in names for p in positions.values()):
+            titles = names
+            break
+    return dict(number=number, selected=selected, company=company, title=meta["postingTitle"], titles=titles,
                 count=meta["positionCount"], status=meta["statusType"], period=period,
                 positions=positions, rows=list(_rows(stream)))
 
@@ -115,7 +121,10 @@ def prepare(page, row=None, now=None):
     area = area.rstrip(")")
     label, duties, conditions, places = page["rows"][row-1]
     tokens = re.findall(r"[가-힣A-Za-z0-9]+", role)
-    if not tokens or not all(t in label for t in tokens) or (area and area not in places):
+    provinces = {"전남": "전라남도", "전북": "전북특별자치도", "경남": "경상남도", "경북": "경상북도",
+                 "충남": "충청남도", "충북": "충청북도"}
+    if not tokens or not all(t in label for t in tokens) or (
+            area and area not in places and provinces.get(area, area) not in places):
         raise RowMismatch("포지션과 상세표의 직무 또는 지역이 일치하지 않습니다.")
     start, end = [datetime.fromisoformat(page["period"][k]).astimezone(KST)
                   if page["period"].get(k) else None for k in ("from", "to")]
