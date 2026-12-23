@@ -16,7 +16,7 @@ python -m unittest discover -s tests -v
 
 ### A 담당 개발 DB
 
-1. 빈 PostgreSQL DB에 pgvector를 설치하고 [v3 SQL](database/schema_v3.sql)을 한 번 실행한다. 접속 문자열은 프로세스 환경변수 DATABASE_URL에 설정한다. 코드가 .env 파일을 자동으로 읽지 않는다.
+1. 빈 PostgreSQL DB에 pgvector를 설치하고 [v3 SQL](database/schema_v3.sql)을 한 번 실행한다. 이미 초기화한 DB는 이 단계를 건너뛴다. 저장소 루트에서 `python -m database.check`로 확인한다. DATABASE_URL 환경변수를 우선하고 없으면 루트의 .env에서 읽는다. 둘 다 없으면 Supabase Session pooler URI와 비밀번호를 로컬에서 입력한다. 비밀번호와 .env를 공유하지 않는다.
 2. 단일 포지션 HTML의 경우 `ingestion.page.from_html(html, url, parse_posting)`에 B의 파서를 전달한다. 공개 페이지의 JSON-LD에 JobPosting과 identifier가 있어야 한다. 원격 다운로드와 사이트별 수집기는 별도다. 여러 직무가 나오면 포지션 ID를 직접 대응시켜야 한다.
 3. 수집 JSON에 source_site, source_posting_id, source_url, title, company, raw_text와 jobs를 넣는다. 각 job은 source_position_id와 요건별 원문 evidence가 필요하다. 확인한 접수 상태만 is_closed에 기록한다. 예시의 내부 정수 ID는 사용하지 않는다.
 4. `python -m ingestion.load 경로.json` 또는 `ingestion.load.save_posting(data)`로 적재한다. 한 공고 단위로 커밋하며 기존 공고의 같은 문서를 다시 적재하면 문단과 요건을 재생성한다. 기존 문단의 임베딩도 재생성이 필요하다. 부분 발췌는 selected_source_position_id를 표시하고 전체 공고와 섞지 않는다.

@@ -5,10 +5,21 @@ from datetime import date
 from contextlib import contextmanager
 from pathlib import Path
 
+ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+
+
+def database_url():
+    if os.environ.get("DATABASE_URL"):
+        return os.environ["DATABASE_URL"]
+    if ENV_PATH.is_file():
+        from dotenv import dotenv_values
+        return dotenv_values(ENV_PATH, interpolate=False).get("DATABASE_URL")
+    return None
+
 
 @contextmanager
 def connect():
-    url = os.environ.get("DATABASE_URL")
+    url = database_url()
     if not url:
         raise RuntimeError("DATABASE_URL을 설정하세요. 로컬 데모는 python -m ingestion.demo")
     if url.startswith("sqlite:///"):
