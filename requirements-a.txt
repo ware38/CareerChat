@@ -4,3 +4,4 @@ python-dotenv>=1,<2
 openai>=1.68,<3
 socksio>=1,<2
 streamlit>=1.52,<2
+pillow>=10,<14

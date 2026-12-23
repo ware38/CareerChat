@@ -8,12 +8,45 @@ from urllib.error import HTTPError
 from bs4 import BeautifulSoup
 
 from ingestion.crawl import links, process, queue
-from ingestion.jobkorea import JobKorea, ROOT, table_rows, inspect_page, prepare
+from ingestion.jobkorea import JobKorea, ROOT, table_rows, inspect_page, prepare, _details
+from ingestion.supplement import Supplement, KAKAO
 
 URL = ROOT + "/Recruit/GI_Read/"
 
 
 class CrawlTest(unittest.TestCase):
+    def test_adjacent_utf8_frames(self):
+        html = "<p>개발 요건</p>"
+        stream = '1:{"htmlContent":"$ab"}\n2:T3,한ab:T%x,%s' % (len(html.encode()),html)
+        self.assertEqual([s.text for s in _details(stream)],["개발 요건"])
+
+    def test_exact_company_title(self):
+        client = Mock()
+        client._read.side_effect = ["User-agent: *\nAllow: /",
+            '<a href="/job_posting/123"><h3>백엔드 (물류)</h3></a>',
+            "<h1>백엔드 (물류)</h1>지원하기 이런 분과 함께하고 싶어요"+"Java 경력 "*45]
+        supplement = Supplement(client)
+        page = dict(company="㈜카카오스타일",homepage=KAKAO+"/jobs",title="백엔드 (뷰티)")
+        with self.assertRaises(ValueError):
+            supplement.company(page)
+        page["title"] = "백엔드 (물류)"
+        with patch("ingestion.supplement.sleep"):
+            supplement.company(page)
+        self.assertEqual(page["detail_url"], KAKAO+"/job_posting/123")
+        self.assertIn("Java",page["single_text"])
+
+    def test_image_is_review_only(self):
+        supplement = Supplement(Mock())
+        with self.assertRaises(ValueError):
+            supplement.image("https://example.org/test.png")
+        page = dict(rows=[],count=1,image_urls=["img","img"],number="123")
+        with TemporaryDirectory() as tmp, patch.object(supplement,"image",return_value="가"*150) as ocr:
+            with self.assertRaisesRegex(ValueError,"대조"):
+                supplement.enrich(page,Path(tmp),True)
+            ocr.assert_called_once()
+            self.assertTrue((Path(tmp)/"123.ocr.txt").exists())
+            self.assertNotIn("single_text",page)
+
     def test_legacy_frame(self):
         base = dict(jobHubId="hub",title="DBA 채용",statusType="POSTING",deleted=False,
                     post=dict(postingCompanyName="예시"),

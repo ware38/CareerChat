@@ -80,12 +80,23 @@ def _stream(soup):
 
 
 def _details(stream):
-    for ref in dict.fromkeys(re.findall(r'"htmlContent":"\$([a-f0-9]+)"', stream)):
-        match = re.search(r"(?:^|\n)" + ref + r":T([0-9a-f]+),", stream)
-        if not match:
-            continue
-        html = stream[match.end():].encode()[:int(match[1], 16)].decode()
-        yield BeautifulSoup(html, "html.parser")
+    # Next.js T 레코드는 바이트 길이 뒤에 개행 없이 다음 레코드가 올 수 있다.
+    raw = stream.encode()
+    refs = set(re.findall(rb'"htmlContent":"\$([a-f0-9]+)"', raw))
+    header = re.compile(rb"([a-f0-9]+):T([0-9a-f]+),")
+    pos = 0
+    while pos < len(raw) and refs:
+        match = header.match(raw,pos)
+        if match:
+            pos = match.end() + int(match[2],16)
+            if match[1] in refs and pos <= len(raw):
+                refs.remove(match[1])
+                yield BeautifulSoup(raw[match.end():pos].decode(),"html.parser")
+        else:
+            end = raw.find(b"\n",pos)
+            if end < 0:
+                break
+            pos = end+1
 
 
 def table_rows(detail):
@@ -134,15 +145,17 @@ def _legacy(stream, number, read_frame):
         raise ValueError("공고 번호와 일치하는 상세 페이지 없음")
     body = BeautifulSoup(read_frame(ROOT + frame[1]), "html.parser")
     text = body.get_text("\n", strip=True)
-    if len(text) < 100:
-        raise ValueError("상세 본문 부족. 이미지 및 OCR 검토 필요")
+    images = [i["src"] for i in body.select("img[src]")]
+    if len(text) < 100 and not images:
+        raise ValueError("상세 본문 부족")
     pid = base["jobHubId"]
     types = [e["employmentType"] for e in overview["employments"]]
     pos = dict(positionTitle=fields[0], overview={"employmentTypes":types})
     return dict(number=number, selected=pid, company=base["post"]["postingCompanyName"],
                 title=base["title"], titles=fields, count=1, status=base["statusType"],
                 period={"from":recruitment.get("applicationStartAt"),"to":recruitment.get("applicationEndAt")},
-                positions={pid:pos}, rows=[], legacy_text=text)
+                positions={pid:pos}, rows=[], legacy_text=text if len(text)>=100 else "",
+                image_urls=images, images=len(images), legacy=True)
 
 
 def inspect_page(html, url, read_frame=None):
@@ -172,7 +185,12 @@ def inspect_page(html, url, read_frame=None):
             titles = names
             break
     details = list(_details(stream))
+    options = data["reception"].get("applicationOption") or {}
+    home = (options.get("homepageApplicationOption") or {}).get("url")
+    text = "\n".join(d.get_text("\n",strip=True) for d in details)
     return dict(number=number, selected=selected, company=company, title=meta["postingTitle"], titles=titles,
+                homepage=home, description=text,
+                image_urls=[i["src"] for d in details for i in d.select("img[src]")],
                 count=meta["positionCount"], status=meta["statusType"], period=period,
                 positions=positions, images=sum(len(d.select("img")) for d in details),
                 rows=[row for d in details for row in table_rows(d)])
@@ -180,6 +198,14 @@ def inspect_page(html, url, read_frame=None):
 
 def prepare(page, row=None, now=None):
     selected = page["selected"]
+    if selected not in page["positions"]:
+        raise ValueError("선택한 포지션 ID가 없습니다.")
+    if page.get("single_text") and page["count"] == 1:
+        draft = _draft(page,page["positions"][selected]["positionTitle"],None,
+                       [page["title"],page["single_text"]],now)
+        if page.get("detail_url"):
+            draft["position"]["source_url"] = page["detail_url"]
+        return draft
     if page.get("legacy_text"):
         title = page["positions"][selected]["positionTitle"]
         return _draft(page, title, None, [page["title"],page["legacy_text"]],now)
@@ -234,7 +260,7 @@ def _draft(page, role, area, lines, now):
                 deadline=end.date().isoformat() if end else None, is_closed=closed, raw_text=raw,
                 position=dict(source_position_id=selected, position_title=title, role=role.strip(),
                               location=area or None, employment_type=employment,
-                              source_url=base if page.get("legacy_text") else base+"?positionId="+selected))
+                              source_url=base if page.get("legacy") else base+"?positionId="+selected))
 
 
 class RowMismatch(ValueError):

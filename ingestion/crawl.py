@@ -1,6 +1,7 @@
 """잡코리아 검색 첫 페이지 또는 URL 목록을 읽어 검수용 포지션 JSON을 만든다."""
 import argparse
 import json
+from subprocess import TimeoutExpired
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -9,6 +10,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 
 from ingestion.batch import collect
+from ingestion.supplement import Supplement
 from ingestion.jobkorea import JobKorea, ROOT, identify, inspect_page
 
 
@@ -44,7 +46,8 @@ def checkpoint(path, items):
     temp.replace(path)
 
 
-def process(client, folder, items, limit, retry=False):
+def process(client, folder, items, limit, retry=False, ocr=False):
+    supplement = Supplement(client)
     folder.mkdir(parents=True,exist_ok=True)
     path = folder / "queue.json"
     checkpoint(path,items)
@@ -59,6 +62,8 @@ def process(client, folder, items, limit, retry=False):
             page = inspect_page(html,url,read_frame=client._get)
             if not 0 < len(page["positions"]) <= page["count"]:
                 raise ValueError("포지션 ID 또는 개수 확인 필요")
+            result.update(company=page["company"],title=page["title"],total=page["count"])
+            supplement.enrich(page,folder,ocr)
             report = collect(page,folder)
             missing = sorted(set(item["requested"]) - set(page["positions"]))
             accepted = [r["id"] for r in report["positions"] if r["status"] in ("created","unchanged")]
@@ -75,7 +80,7 @@ def process(client, folder, items, limit, retry=False):
             stop = True
         except (OSError,HTTPException) as exc:
             result.update(status="failed",reason=type(exc).__name__)
-        except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError,TimeoutExpired,ImportError) as exc:
             result.update(status="review",reason=str(exc)[:120])
         for key in list(item):
             if key not in ("number","requested"):
@@ -99,6 +104,7 @@ def main():
     source.add_argument("--resume",action="store_true",help="미처리 공고 이어받기")
     source.add_argument("--retry",action="store_true",help="실패 및 검토 대상만 재수집")
     parser.add_argument("--limit",type=int,default=5)
+    parser.add_argument("--ocr",action="store_true",help="Windows 한국어 OCR 검수용 원문 추출")
     parser.add_argument("--out",type=Path,default=Path("data/raw/crawl"))
     args=parser.parse_args()
     if args.limit < 1:
@@ -118,7 +124,7 @@ def main():
         else:
             html=args.html.read_text(encoding="utf-8-sig") if args.html else client.search(args.keyword)
             items=queue(links(html))
-        process(client,args.out,items,args.limit,args.retry)
+        process(client,args.out,items,args.limit,args.retry,args.ocr)
     except (OSError,ValueError,HTTPException,KeyError,TypeError) as exc:
         parser.error(str(exc)[:150])
 
