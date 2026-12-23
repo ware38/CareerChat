@@ -38,7 +38,8 @@ def collect(page, folder, catalog=None):
     folder.mkdir(parents=True, exist_ok=True)
     result = []
     for pid, pos in positions.items():
-        record = dict(id=pid, title=pos["positionTitle"], source="html" if "positionId" in pos else "catalog")
+        source = "jobHubId" if page.get("legacy_text") else "html" if "positionId" in pos else "catalog"
+        record = dict(id=pid, title=pos["positionTitle"], source=source)
         result.append(record)
         if not re.fullmatch("[A-Za-z0-9_-]+", pid):
             record["status"] = "invalid-id"

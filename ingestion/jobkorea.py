@@ -4,7 +4,8 @@ import json
 import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlencode
+from time import monotonic, sleep
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 
@@ -31,23 +32,44 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def fetch(url):
-    number, selected = identify(url)
-    url = f"{ROOT}/Recruit/GI_Read/{number}" + (f"?positionId={selected}" if selected else "")
-    opener = build_opener(NoRedirect())
+class JobKorea:
+    def __init__(self):
+        self.opener = build_opener(NoRedirect())
+        self.rules = None
+        self.last = None
 
-    def read(target):
-        with opener.open(Request(target, headers={"User-Agent": AGENT}), timeout=20) as res:
+    def _read(self, target):
+        with self.opener.open(Request(target, headers={"User-Agent": AGENT}), timeout=20) as res:
             body = res.read(6000001)
             if len(body) > 6000000:
                 raise ValueError("페이지 크기 제한 초과")
             return body.decode(res.headers.get_content_charset() or "utf-8")
 
-    rules = RobotFileParser()
-    rules.parse(read(ROOT + "/robots.txt").splitlines())
-    if not rules.can_fetch(AGENT, url):
-        raise PermissionError("robots.txt에서 수집을 허용하지 않습니다.")
-    return read(url)
+    def _get(self, url):
+        if self.rules is None:
+            lines = self._read(ROOT + "/robots.txt").splitlines()
+            self.rules = RobotFileParser()
+            self.rules.parse(lines)
+        if not self.rules.can_fetch(AGENT, url):
+            raise PermissionError("robots.txt에서 수집을 허용하지 않습니다.")
+        delay = max(3, self.rules.crawl_delay(AGENT) or 0)
+        if self.last is not None:
+            sleep(max(0, self.last + delay - monotonic()))
+        try:
+            return self._read(url)
+        finally:
+            self.last = monotonic()
+
+    def search(self, keyword):
+        return self._get(ROOT + "/Search/?" + urlencode({"stext": keyword}))
+
+    def fetch(self, url):
+        number, selected = identify(url)
+        return self._get(f"{ROOT}/Recruit/GI_Read/{number}" + (f"?positionId={selected}" if selected else ""))
+
+
+def fetch(url):
+    return JobKorea().fetch(url)
 
 
 def _stream(soup):
@@ -57,26 +79,79 @@ def _stream(soup):
             yield json.JSONDecoder().raw_decode(script.text.split("push(", 1)[1])[0][1]
 
 
-def _rows(stream):
-    for ref in set(re.findall(r'"htmlContent":"\$([a-f0-9]+)"', stream)):
+def _details(stream):
+    for ref in dict.fromkeys(re.findall(r'"htmlContent":"\$([a-f0-9]+)"', stream)):
         match = re.search(r"(?:^|\n)" + ref + r":T([0-9a-f]+),", stream)
         if not match:
             continue
         html = stream[match.end():].encode()[:int(match[1], 16)].decode()
-        for table in BeautifulSoup(html, "html.parser").select("table"):
-            rows = [[c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"], recursive=False)]
-                    for tr in table.select("tr")]
-            if rows and rows[0] == ["모집부문", "담당업무", "자격요건", "근무지역"]:
-                yield from (r for r in rows[1:] if len(r) == 4)
+        yield BeautifulSoup(html, "html.parser")
 
 
-def inspect_page(html, url):
+def table_rows(detail):
+    for table in detail.select("table"):
+        rows = [[c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"], recursive=False)]
+                for tr in table.select("tr") if tr.find_parent("table") is table]
+        if not rows:
+            continue
+        headers = [re.sub(r"\s+", "", h) for h in rows[0]]
+        def column(names):
+            return next((i for i,h in enumerate(headers) if h in names), None)
+        role = column(("모집부문","모집분야","모집직무","직무","채용분야","포지션"))
+        duties = column(("담당업무","주요업무","업무내용","직무내용"))
+        area = column(("근무지역","근무지","근무장소"))
+        required = column(("자격요건","지원자격","필수요건","자격요건및우대사항","지원자격및우대사항"))
+        preferred = column(("우대사항","우대조건","우대요건"))
+        if role is None or required is None:
+            continue
+        for row in rows[1:]:
+            if len(row) != len(headers) or not row[role] or not row[required]:
+                continue
+            conditions = row[required]
+            if preferred is not None and row[preferred]:
+                conditions += "\n[우대사항] " + row[preferred]
+            yield [row[role],row[duties] if duties is not None else "",conditions,
+                   row[area] if area is not None else ""]
+
+
+def _legacy(stream, number, read_frame):
+    """별도 포지션 번호가 없는 단일 직무는 공고의 jobHubId로 구별한다."""
+    start = stream.find('{"base":{"jobHubId":')
+    if start < 0 or read_frame is None:
+        raise ValueError("공고 ID 불일치 또는 페이지 형식 변경")
+    data = json.JSONDecoder().raw_decode(stream[start:])[0]
+    common, base = data["extension"]["common"], data["base"]
+    if str(common["jobId"]) != number or common.get("crawlBlocked") or base["deleted"]:
+        raise ValueError("공고 ID 불일치 또는 수집 제한")
+    overview = base["overview"]
+    recruitment = overview["recruitment"]
+    fields = recruitment["workFields"]
+    if len(fields) != 1 or not fields[0].strip():
+        raise ValueError("단일 모집 직무 확인 필요")
+    frame = re.search(r'"src":"(/Recruit/GI_Read_Comt_Ifrm\?Gno=' + number +
+                      r'&isHiringCenter=(?:true|false)&hideMapView=(?:true|false))"', stream)
+    if not frame:
+        raise ValueError("공고 번호와 일치하는 상세 페이지 없음")
+    body = BeautifulSoup(read_frame(ROOT + frame[1]), "html.parser")
+    text = body.get_text("\n", strip=True)
+    if len(text) < 100:
+        raise ValueError("상세 본문 부족. 이미지 및 OCR 검토 필요")
+    pid = base["jobHubId"]
+    types = [e["employmentType"] for e in overview["employments"]]
+    pos = dict(positionTitle=fields[0], overview={"employmentTypes":types})
+    return dict(number=number, selected=pid, company=base["post"]["postingCompanyName"],
+                title=base["title"], titles=fields, count=1, status=base["statusType"],
+                period={"from":recruitment.get("applicationStartAt"),"to":recruitment.get("applicationEndAt")},
+                positions={pid:pos}, rows=[], legacy_text=text)
+
+
+def inspect_page(html, url, read_frame=None):
     number, selected = identify(url)
     soup = BeautifulSoup(html, "html.parser")
     stream = "".join(_stream(soup))
     start = stream.find('{"metadata":{"jobId":' + number + ',')
     if start < 0:
-        raise ValueError("공고 ID 불일치 또는 페이지 형식 변경")
+        return _legacy(stream, number, read_frame)
     data = json.JSONDecoder().raw_decode(stream[start:])[0]
     meta = data["metadata"]
     period = data["reception"]["applicationPeriod"]
@@ -96,14 +171,21 @@ def inspect_page(html, url):
         if len(names) == meta["positionCount"] and all(p["positionTitle"] in names for p in positions.values()):
             titles = names
             break
+    details = list(_details(stream))
     return dict(number=number, selected=selected, company=company, title=meta["postingTitle"], titles=titles,
                 count=meta["positionCount"], status=meta["statusType"], period=period,
-                positions=positions, rows=list(_rows(stream)))
+                positions=positions, images=sum(len(d.select("img")) for d in details),
+                rows=[row for d in details for row in table_rows(d)])
 
 
 def prepare(page, row=None, now=None):
     selected = page["selected"]
+    if page.get("legacy_text"):
+        title = page["positions"][selected]["positionTitle"]
+        return _draft(page, title, None, [page["title"],page["legacy_text"]],now)
     if row is None:
+        if not page["rows"] and page.get("images"):
+            raise ValueError("인식 가능한 상세표 없음. 이미지 및 OCR 검토 필요")
         matches = []
         for index in range(1, len(page["rows"]) + 1):
             try:
@@ -126,6 +208,13 @@ def prepare(page, row=None, now=None):
     if not tokens or not all(t in label for t in tokens) or (
             area and area not in places and provinces.get(area, area) not in places):
         raise RowMismatch("포지션과 상세표의 직무 또는 지역이 일치하지 않습니다.")
+    return _draft(page, role, area, [label,"[담당업무]", duties, "[자격요건 및 우대사항]", conditions],now)
+
+
+def _draft(page, role, area, lines, now):
+    selected = page["selected"]
+    p = page["positions"][selected]
+    title = p["positionTitle"]
     start, end = [datetime.fromisoformat(page["period"][k]).astimezone(KST)
                   if page["period"].get(k) else None for k in ("from", "to")]
     now = now or datetime.now(KST)
@@ -138,15 +227,14 @@ def prepare(page, row=None, now=None):
     employment = {"PERMANENT": "정규직", "CONTRACT": "계약직", "INTERN": "인턴"}.get(
         types[0]) if len(types) == 1 else None
     base = ROOT + "/Recruit/GI_Read/" + page["number"]
-    raw = "\n".join(filter(None, [page["company"], title, employment, label,
-                                  "[담당업무]", duties, "[자격요건 및 우대사항]", conditions]))
+    raw = "\n".join(filter(None, [page["company"], title, employment, *lines]))
     return dict(source_site="jobkorea", source_posting_id=page["number"], source_url=base,
                 company=page["company"], title=page["title"], selected_source_position_id=selected,
                 application_start=start.date().isoformat() if start else None,
                 deadline=end.date().isoformat() if end else None, is_closed=closed, raw_text=raw,
                 position=dict(source_position_id=selected, position_title=title, role=role.strip(),
                               location=area or None, employment_type=employment,
-                              source_url=base+"?positionId="+selected))
+                              source_url=base if page.get("legacy_text") else base+"?positionId="+selected))
 
 
 class RowMismatch(ValueError):

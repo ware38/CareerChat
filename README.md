@@ -40,6 +40,21 @@ python -m unittest discover -s tests -v
 4. `python -m database.smoke data/processed/파일명.json`으로 임시 검증한다. 검수 후 `python -m ingestion.index_job data/processed/파일명.json`으로 문단과 테스트 질문을 임베딩한다. 벡터는 data/processed에 캐시된다. 같은 명령에 `--save`를 붙이면 새 포지션만 저장하고 검색을 검증한다. 기존의 ingestion.load는 임베딩 없이 적재하며 재적재 시 기존 문단과 벡터를 교체한다.
 5. `search_jobs("IT 관련 자격", semantic=True)`는 동일 모델의 벡터가 있는 접수 중 포지션을 대상으로 선호 점수와 코사인 유사도를 적용하고 가장 관련된 근거를 excerpt로 반환한다. semantic 기본값은 False다. 유사도는 합격 확률이 아니다.
 
+### 잡코리아 검색어로 수집
+
+저장소 루트에서 실행한다. 검색 첫 페이지의 공고 번호를 중복 없이 모아 한 번에 최대 `--limit`건씩 처리한다. 기본값은 5건이다.
+
+```powershell
+.\.venv\Scripts\python.exe -m ingestion.crawl --keyword "백엔드" --limit 5 --out data/raw/backend
+.\.venv\Scripts\python.exe -m ingestion.crawl --resume --limit 5 --out data/raw/backend
+.\.venv\Scripts\python.exe -m ingestion.crawl --retry --out data/raw/backend
+```
+
+- 새 검색에는 새 출력 폴더를 쓴다. 검색어 대신 `--urls 파일.txt`로 한 줄에 하나씩 공고 링크를 입력하거나 `--html 목록.html`로 저장한 검색 결과에서 링크를 읽을 수 있다. 두 경우 모두 개별 상세 페이지는 네트워크에서 읽는다. positionId가 포함돼도 해당 공고의 전체 포지션을 조사한다.
+- `queue.json`에서 done은 추출 완료, review는 검토 필요, failed는 요청 실패, pending은 미처리다. --resume은 pending만, --retry는 failed와 review만 처리한다. 접근 제한 응답을 받으면 수집을 중단한다.
+- 공고별 manifest에서 미확인 ID와 직무 매칭 결과를 확인한다. 표 형식과 단일 직무의 별도 상세 본문을 지원한다. 후자는 positionId가 없어 jobHubId를 식별자로 쓰며 공고 원본 URL을 유지한다. 이미지 OCR은 지원하지 않는다.
+- 결과는 검수용 초안이다. 검색어와 무관한 직무나 마감 공고도 포함될 수 있다. files 목록에서 필요한 파일만 골라 `python -m ingestion.parse_job 파일경로`로 분석한다. 크롤러 자체는 OpenAI와 DB를 호출하지 않는다.
+
 ### 여러 포지션 수집
 
 `python -m ingestion.batch "공고 URL 1" "공고 URL 2"`는 같은 공고 번호를 한 번만 읽는다. 단일 공고는 저장한 HTML을 `--html 파일경로`로 지정할 수 있다. 확인한 외부 ID 목록이 있으면 `--catalog 파일경로`를 추가한다. URL, 기업, 공고 번호, 직무명을 검사하며 보조 목록의 ID는 별도 검수 대상이다.
