@@ -1,0 +1,50 @@
+{
+  "company": "예시기업",
+  "sector": "민간",
+  "company_size": "중견기업",
+  "industry": "유통",
+  "source_url": null,
+  "deadline": null,
+  "raw_text": "신입 데이터 분석 직무는 SQL 활용이 필수이며 Python 프로젝트 경험을 우대합니다. 신입 마케팅 직무는 콘텐츠 기획 경험이 필수입니다.",
+  "jobs": [
+    {
+      "role": "데이터 분석",
+      "location": null,
+      "career": "신입",
+      "requirements": [
+        {
+          "kind": "required",
+          "name": "SQL",
+          "evidence": "SQL 활용이 필수",
+          "applies_to": "공통",
+          "keywords": [
+            "SQL"
+          ]
+        },
+        {
+          "kind": "preferred",
+          "name": "Python 프로젝트 경험",
+          "evidence": "Python 프로젝트 경험을 우대",
+          "applies_to": "공통",
+          "keywords": [
+            "Python"
+          ]
+        }
+      ]
+    },
+    {
+      "role": "마케팅",
+      "location": null,
+      "career": "신입",
+      "requirements": [
+        {
+          "kind": "required",
+          "name": "콘텐츠 기획 경험",
+          "evidence": "콘텐츠 기획 경험이 필수",
+          "applies_to": "공통",
+          "keywords": []
+        }
+      ]
+    }
+  ]
+}
