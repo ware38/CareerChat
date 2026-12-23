@@ -40,7 +40,9 @@ def main():
     url = database_url()
     new = not url
     if new:
-        template = getpass("Session pooler URI 붙여넣기 (입력 숨김): ").strip()
+        local_uri = ENV_PATH.with_name(".env.pooler")
+        template = (local_uri.read_text(encoding="utf-8").strip() if local_uri.is_file()
+                    else getpass("Session pooler URI 붙여넣기 (입력 숨김): ").strip())
         url = make_url(template, getpass("DB 비밀번호 (입력 숨김): "))
     check(url)
     if new and not ENV_PATH.exists() and input("로컬 .env에 접속 정보를 평문 저장할까요? [y/N] ").lower() == "y":
