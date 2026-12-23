@@ -3,3 +3,4 @@ psycopg[binary]>=3.1,<4
 python-dotenv>=1,<2
 openai>=1.68,<3
 socksio>=1,<2
+streamlit>=1.52,<2

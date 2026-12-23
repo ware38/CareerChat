@@ -1,5 +1,6 @@
 """공고 메타데이터와 B의 추출 결과를 결합한 JSON 한 건을 트랜잭션으로 적재한다."""
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from database.connection import connect, run
@@ -27,7 +28,7 @@ def insert(db, table, fields, pk, unique=()):
     return run(db, sql + f" RETURNING {pk}", fields.values()).fetchone()[pk]
 
 
-def save_posting(data, *, vectors=None, model=None):
+def save_posting(data, *, vectors=None, model=None, connection=None):
     if vectors is not None and not model:
         raise ValueError("임베딩 모델명이 필요합니다.")
     raw = required(data, "raw_text")
@@ -39,7 +40,7 @@ def save_posting(data, *, vectors=None, model=None):
         raise ValueError("포지션이 없거나 외부 포지션 ID가 중복됩니다.")
     if data.get("is_closed") is not None and type(data["is_closed"]) is not bool:
         raise ValueError("is_closed는 true, false, null 중 하나입니다.")
-    with connect() as db:
+    with (connect() if connection is None else nullcontext(connection)) as db:
         existing = run(db, """SELECT p.company_id,c.name FROM postings p JOIN companies c
             ON c.company_id=p.company_id WHERE source_site=%s AND source_posting_id=%s""",
             (site, external)).fetchone()
