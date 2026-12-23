@@ -21,16 +21,22 @@ def template(admin, user):
     return f"postgresql://{user}.{ref}@{parsed.hostname}:{parsed.port}/postgres"
 
 
-def check_access(db, user):
+def check_access(db, user, *, edit=False):
     rows = db.execute("""
         SELECT relname, relrowsecurity,
                has_table_privilege(%s, oid, 'SELECT'),
-               has_table_privilege(%s, oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+               has_table_privilege(%s, oid, 'INSERT'),
+               has_table_privilege(%s, oid, 'UPDATE'),
+               has_table_privilege(%s, oid, 'DELETE,TRUNCATE,REFERENCES,TRIGGER')
         FROM pg_class WHERE relnamespace='public'::regnamespace
         AND relkind='r' AND relname::text = ANY(%s::text[])
-        """, (user, user, TABLES)).fetchall()
-    if len(rows) != len(TABLES) or any(not rls or not read or write for _, rls, read, write in rows):
-        raise SystemExit(f"{user}: 테이블 9개, RLS 또는 조회 전용 권한 검증 실패")
+        """, (user, user, user, user, TABLES)).fetchall()
+    modes = {(i, u) for _, _, _, i, u, _ in rows}
+    if (len(rows) != len(TABLES) or any(not rls or not read or extra for _, rls, read, _, _, extra in rows)
+            or modes not in ({(True, True)}, {(False, False)})
+            or (edit and modes != {(True, True)})):
+        raise SystemExit(f"{user}: 테이블 9개, RLS 또는 권한 검증 실패")
+    return modes == {(True, True)}
 
 
 def create(db, urls):
@@ -82,10 +88,10 @@ def main():
             db.execute("SET TRANSACTION READ ONLY")
             if db.execute("SELECT current_user").fetchone()[0] != user:
                 raise SystemExit("접속 역할 불일치")
-            check_access(db, user)
+            editing = check_access(db, user)
             for table in TABLES:
                 db.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier("public", table)))
-            print(f"{user} 접속 성공 | 테이블 9개 SELECT 가능 | 테이블 쓰기 권한 없음")
+            print(f"{user} 접속 성공 | 테이블 9개 |", "조회·추가·수정" if editing else "조회 전용")
     print("검증 완료. .env.career_b와 .env.career_c를 각각 해당 담당자에게만 전달하세요.")
 
 

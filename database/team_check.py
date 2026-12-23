@@ -1,4 +1,4 @@
-"""Check a single CareerChat reader login without using the admin environment."""
+"""Check one CareerChat team login without using the admin environment."""
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,16 +15,17 @@ def verify(db, role):
         raise SystemExit("접속한 계정이 다릅니다.")
     rows = db.execute("""
         SELECT relrowsecurity, has_table_privilege(oid, 'SELECT'),
-               has_table_privilege(oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+               has_table_privilege(oid, 'INSERT'), has_table_privilege(oid, 'UPDATE'),
+               has_table_privilege(oid, 'DELETE,TRUNCATE,REFERENCES,TRIGGER')
         FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r'
         AND relname::text = ANY(%s::text[])
     """, (TABLES,)).fetchall()
-    if len(rows) != 9 or any(not rls or not read or write for rls, read, write in rows):
+    if len(rows) != 9 or any(row != (True, True, True, True, False) for row in rows):
         raise SystemExit("테이블 또는 권한 설정을 A에게 확인해 주세요.")
     for table in TABLES:
         db.execute(psycopg.sql.SQL("SELECT * FROM {} LIMIT 0").format(psycopg.sql.Identifier("public", table)))
     count = db.execute("SELECT count(*) FROM public.posting_jobs").fetchone()[0]
-    print(f"{role} 연결 성공 | 테이블 9개 조회 가능 | 쓰기 권한 없음 | 조회된 포지션 {count}개")
+    print(f"{role} 연결 성공 | 테이블 9개 조회·추가·수정 가능 | 삭제 불가 | 조회된 포지션 {count}개")
 
 
 def main():
