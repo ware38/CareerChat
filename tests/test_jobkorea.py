@@ -1,4 +1,8 @@
 import unittest
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+from ingestion.parse_job import analyze
 from datetime import datetime
 
 from ingestion.jobkorea import identify, prepare, to_posting, KST
@@ -34,3 +38,19 @@ class JobKoreaTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(self.page)
         self.assertEqual(prepare(self.page, 1)["position"]["location"], "서울")
+
+    def test_parser_handoff(self):
+        draft = prepare(self.page)
+        client = Mock()
+        answers = [{"company": "예시", "role_names": ["개발"]},
+                   {"role": "개발", "career": None, "location": None,
+                    "employment_type": None, "experienced_min_years": None,
+                    "experienced_max_years": None, "requirements": [
+                        {"kind": "required", "name": "SQL", "evidence": "SQL 필수",
+                         "applies_to": "공통", "keywords": ["SQL"]}]}]
+        client.responses.create.side_effect = [
+            SimpleNamespace(status="completed", output_text=json.dumps(a)) for a in answers]
+        job, = analyze(draft, client)["jobs"]
+        self.assertEqual(job["employment_type"], "정규직")
+        self.assertEqual(job["location"], "서울")
+        self.assertEqual(job["requirements"][0]["keywords"], ["SQL"])

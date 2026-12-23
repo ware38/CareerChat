@@ -22,6 +22,13 @@ python -m unittest discover -s tests -v
 4. `python -m ingestion.load 경로.json` 또는 `ingestion.load.save_posting(data)`로 적재한다. 한 공고 단위로 커밋하며 기존 공고의 같은 문서를 다시 적재하면 문단과 요건을 재생성한다. 기존 문단의 임베딩도 재생성이 필요하다. 부분 발췌는 selected_source_position_id를 표시하고 전체 공고와 섞지 않는다.
 5. `rag.jobs`에서 search_jobs, get_job_detail, get_skill_stats를 가져온다. 현재는 문자열 검색과 선호 순위 정렬을 제공한다. 검색은 접수 상태가 확인된 공고만, 상세와 통계는 과거·미확인 자료도 포함한다. 통계는 현재 적재된 표본 기준이며 검수된 자료만 사용한다.
 
+### 잡코리아 포지션 한 건 분석
+
+1. `python -m ingestion.jobkorea "포지션을 선택한 잡코리아 URL"`로 수집한다. 현재는 직무·지역이 일치하는 상세표가 있는 공고를 지원한다. 선택한 ID가 보이지 않거나 매칭이 불확실하면 결과를 확인한다.
+2. 관리자 로컬 .env에 OPENAI_API_KEY를 별도 줄로 추가한다. 기존 DATABASE_URL은 유지한다. 다음 단계에서만 OpenAI 비용이 발생한다.
+3. `python -m ingestion.parse_job data/raw/파일명.json`으로 분석한다. 결과는 data/processed에 저장된다. 원문과 비교해 필수·우대, 전형, 마감 상태를 검수한다.
+4. `python -m database.smoke data/processed/파일명.json`으로 임시 검증한다. 실제 반영은 A가 검수 후 별도로 `python -m ingestion.load data/processed/파일명.json`을 실행한다. 동일 포지션을 다시 적재하면 기존 문단과 벡터가 교체된다.
+
 ### 이전 v1 연동 예제
 
 Python 3.10 이상에서 저장소 루트의 다음 명령으로 연동 예제를 확인합니다.
