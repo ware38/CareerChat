@@ -118,10 +118,37 @@ class ParserTest(unittest.TestCase):
         raw = "[영업]\n엑셀 필수\n[회계]\n엑셀 필수\n"
         req = {"kind": "required", "name": "엑셀", "evidence": "엑셀 필수",
                "applies_to": "공통", "keywords": ["엑셀"]}
-        jobs = [{"role": n, "location": None, "career": None, "requirements": [req]}
+        jobs = [{"role": n, "location": None, "career": None, "employment_type": None,
+                 "experienced_min_years": None, "experienced_max_years": None, "requirements": [req]}
                 for n in ("영업", "회계")]
         client = FakeClient({"company": None, "role_names": ["영업", "회계"]}, *jobs)
         self.assertEqual(parse_posting(raw, client)["jobs"], jobs)
+
+    def test_샘플_원문과_응답_일치(self):
+        samples = ROOT / "agent/samples"
+        self.assertEqual((samples / "posting.txt").read_text(encoding="utf-8").strip(), RAW)
+        source = json.loads((samples / "chat_ok.json").read_text(encoding="utf-8"))["sources"][0]
+        for key in ("employment_type", "experienced_min_years", "experienced_max_years"):
+            self.assertEqual(DATA[key], source[key])
+
+    def test_고용형태와_지역별_포지션_유지(self):
+        jobs = [{**DATA, "role": "영업", "location": city, "employment_type": kind,
+                 "career": "경력", "experienced_min_years": 2, "experienced_max_years": high,
+                 "requirements": []}
+                for city, kind, high in [("서울", "정규직", 5), ("서울", "계약직", None),
+                                         ("대전", "정규직", 5)]]
+        names = [f"영업({j['location']}, {j['employment_type']})" for j in jobs]
+        raw = "서울 영업 정규직 경력 2~5년, 서울 영업 계약직 경력 2년 이상, 대전 영업 정규직 경력 2~5년"
+        client = FakeClient({**NAMES, "role_names": names}, *jobs)
+        self.assertEqual(parse_posting(raw, client)["jobs"], jobs)
+
+    def test_잘못된_경력과_고용형태_거부(self):
+        for low, high, career, kind in [(-1, None, "경력", "인턴"), (5, 2, "경력", None),
+                                        (2, None, "신입", None), (None, None, "경력", "미상")]:
+            bad = {**DATA, "career": career, "employment_type": kind,
+                   "experienced_min_years": low, "experienced_max_years": high}
+            with self.subTest(job=bad), self.assertRaises(PostingParseError):
+                parse_posting(RAW, FakeClient(NAMES, bad, bad))
 
     def test_기존_v1_키가_그대로_있다(self):
         path = ROOT / "examples/career_api_v1/sample_posting.json"

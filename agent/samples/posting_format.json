@@ -5,12 +5,15 @@
   "industry": "유통",
   "source_url": null,
   "deadline": null,
-  "raw_text": "신입 데이터 분석 직무는 SQL 활용이 필수이며 Python 프로젝트 경험을 우대합니다. 신입 마케팅 직무는 콘텐츠 기획 경험이 필수입니다.",
+  "raw_text": "데이터 분석은 정규직, 마케팅은 채용연계형 인턴을 모집합니다. 신입 데이터 분석 직무는 SQL 활용이 필수이며 Python 프로젝트 경험을 우대합니다. 신입 마케팅 직무는 콘텐츠 기획 경험이 필수입니다.",
   "jobs": [
     {
       "role": "데이터 분석",
       "location": null,
       "career": "신입",
+      "employment_type": "정규직",
+      "experienced_min_years": null,
+      "experienced_max_years": null,
       "requirements": [
         {
           "kind": "required",
@@ -36,6 +39,9 @@
       "role": "마케팅",
       "location": null,
       "career": "신입",
+      "employment_type": "채용연계형 인턴",
+      "experienced_min_years": null,
+      "experienced_max_years": null,
       "requirements": [
         {
           "kind": "required",
