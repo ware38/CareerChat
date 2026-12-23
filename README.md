@@ -25,9 +25,10 @@ python -m unittest discover -s tests -v
 ### 잡코리아 포지션 한 건 분석
 
 1. `python -m ingestion.jobkorea "포지션을 선택한 잡코리아 URL"`로 수집한다. 현재는 직무·지역이 일치하는 상세표가 있는 공고를 지원한다. 선택한 ID가 보이지 않거나 매칭이 불확실하면 결과를 확인한다.
-2. 관리자 로컬 .env에 OPENAI_API_KEY를 별도 줄로 추가한다. 기존 DATABASE_URL은 유지한다. 다음 단계에서만 OpenAI 비용이 발생한다.
+2. OPENAI_API_KEY는 환경변수를 우선하며 로컬 .env도 지원한다. 기존 DATABASE_URL은 유지한다. LLM 호출, 임베딩 생성, 의미 검색에 API 비용이 발생한다.
 3. `python -m ingestion.parse_job data/raw/파일명.json`으로 분석한다. 결과는 data/processed에 저장된다. 원문과 비교해 필수·우대, 전형, 마감 상태를 검수한다.
-4. `python -m database.smoke data/processed/파일명.json`으로 임시 검증한다. 실제 반영은 A가 검수 후 별도로 `python -m ingestion.load data/processed/파일명.json`을 실행한다. 동일 포지션을 다시 적재하면 기존 문단과 벡터가 교체된다.
+4. `python -m database.smoke data/processed/파일명.json`으로 임시 검증한다. 검수 후 `python -m ingestion.index_job data/processed/파일명.json`으로 문단과 테스트 질문을 임베딩한다. 벡터는 data/processed에 캐시된다. 같은 명령에 `--save`를 붙이면 새 포지션만 저장하고 검색을 검증한다. 기존의 ingestion.load는 임베딩 없이 적재하며 재적재 시 기존 문단과 벡터를 교체한다.
+5. `search_jobs("IT 관련 자격", semantic=True)`는 동일 모델의 벡터가 있는 접수 중 포지션을 대상으로 선호 점수와 코사인 유사도를 적용하고 가장 관련된 근거를 excerpt로 반환한다. semantic 기본값은 False다. 유사도는 합격 확률이 아니다.
 
 ### 이전 v1 연동 예제
 

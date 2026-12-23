@@ -27,7 +27,9 @@ def insert(db, table, fields, pk, unique=()):
     return run(db, sql + f" RETURNING {pk}", fields.values()).fetchone()[pk]
 
 
-def save_posting(data):
+def save_posting(data, *, vectors=None, model=None):
+    if vectors is not None and not model:
+        raise ValueError("임베딩 모델명이 필요합니다.")
     raw = required(data, "raw_text")
     site, external = required(data, "source_site"), required(data, "source_posting_id")
     url, name = required(data, "source_url"), required(data, "company")
@@ -95,8 +97,10 @@ def save_posting(data):
                 if evidence not in raw:
                     raise ValueError(f"원문에 없는 근거: {evidence}")
                 if evidence not in chunks:
+                    encoded = json.dumps(vectors[evidence], allow_nan=False) if vectors is not None else None
                     chunks[evidence] = insert(db, "chunks", dict(posting_id=pid, document_id=doc,
-                        chunk_no=len(chunks), content=evidence), "chunk_id", ("document_id", "chunk_no"))
+                        chunk_no=len(chunks), content=evidence, embedding=encoded,
+                        embedding_model=model if encoded else None), "chunk_id", ("document_id", "chunk_no"))
                 link = insert(db, "job_chunks", dict(posting_id=pid, posting_job_id=jid,
                     chunk_id=chunks[evidence]), "job_chunk_id", ("posting_job_id", "chunk_id"))
                 rid = insert(db, "requirements", dict(job_chunk_id=link, kind=req["kind"],

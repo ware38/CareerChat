@@ -2,7 +2,7 @@ import unittest
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
-from ingestion.parse_job import analyze
+from ingestion.parse_job import analyze, reconcile
 from datetime import datetime
 
 from ingestion.jobkorea import identify, prepare, to_posting, KST
@@ -54,3 +54,13 @@ class JobKoreaTest(unittest.TestCase):
         self.assertEqual(job["employment_type"], "정규직")
         self.assertEqual(job["location"], "서울")
         self.assertEqual(job["requirements"][0]["keywords"], ["SQL"])
+
+    def test_experience_and_alternatives(self):
+        req = dict(name="SQLD", evidence="SQLD 등 관련 자격")
+        job = dict(career="경력", experienced_min_years=2, experienced_max_years=10,
+                   requirements=[req])
+        data = dict(jobs=[job], raw_text="경력 : 2년 이상 ~ 10년 이하 [우대사항] SQLD 등 관련 자격")
+        reconcile(reconcile(data))
+        self.assertEqual(req["name"], req["evidence"])
+        self.assertEqual(len(job["requirements"]), 2)
+        self.assertEqual(job["requirements"][1]["applies_to"], "경력")

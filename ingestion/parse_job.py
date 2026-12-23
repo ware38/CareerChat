@@ -2,13 +2,35 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 
-from dotenv import dotenv_values
+from openai import APIError
 
 from agent.parser import parse_posting
-from database.connection import ENV_PATH
+from rag.models import client as open_client, setting
 from ingestion.jobkorea import to_posting
+
+
+def reconcile(data):
+    """요건 이름을 줄이면서 빠지기 쉬운 범위와 대안 조건을 원문대로 남긴다."""
+    job, = data["jobs"]
+    reqs = job["requirements"]
+    raw = data["raw_text"]
+    bounds = job.get("experienced_min_years"), job.get("experienced_max_years")
+    ranges = list(re.finditer(r"경력\s*[:：]?\s*(\d+)년\s*이상\s*[~～-]\s*(\d+)년\s*이하", raw))
+    if len(ranges) == 1 and job.get("career") in ("경력", "신입·경력"):
+        match = ranges[0]
+        years = tuple(map(int, match.groups()))
+        if (bounds == years and "[우대사항]" not in raw[:match.start()]
+                and not any(re.search(r"\d+\s*년", r["evidence"]) for r in reqs)):
+            reqs.append(dict(kind="required", applies_to="경력", name=f"경력 {years[0]}~{years[1]}년",
+                             evidence=match[0], keywords=[]))
+    for req in reqs:
+        evidence = req["evidence"]
+        if any(word in evidence for word in (" 등 ", " 또는 ", " 및 ")):
+            req["name"] = evidence
+    return data
 
 
 def analyze(draft, client):
@@ -19,7 +41,7 @@ def analyze(draft, client):
     job = data["jobs"][0]
     if job["source_position_id"] != data["selected_source_position_id"]:
         raise ValueError("선택한 포지션 ID가 일치하지 않습니다.")
-    return data
+    return reconcile(data)
 
 
 def main():
@@ -32,14 +54,8 @@ def main():
     dest = Path("data/processed") / args.draft.name
     if dest.exists():
         parser.error(f"이미 분석한 파일입니다. 재호출 전 기존 결과를 확인하세요. {dest}")
-    config = dotenv_values(ENV_PATH, interpolate=False)
-    key = config.get("OPENAI_API_KEY")
-    if not key:
-        parser.error("저장소 루트 .env에 OPENAI_API_KEY를 추가하세요. API 호출 없음")
-    if config.get("LLM_MODEL"):
-        os.environ["LLM_MODEL"] = config["LLM_MODEL"]
-    from openai import OpenAI
-    with OpenAI(api_key=key, base_url="https://api.openai.com/v1", timeout=60, max_retries=1) as client:
+    os.environ["LLM_MODEL"] = setting("LLM_MODEL", "gpt-4o-mini")
+    with open_client() as client:
         result = analyze(draft, client)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("x", encoding="utf-8") as f:
@@ -50,4 +66,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except APIError as exc:
+        raise SystemExit(f"OpenAI 오류 {type(exc).__name__} ({exc.code})") from None

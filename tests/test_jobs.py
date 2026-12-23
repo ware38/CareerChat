@@ -31,6 +31,21 @@ class JobTest(unittest.TestCase):
         self.assertEqual(search_jobs("sql")[0]["role"], "데이터 분석")
         self.assertIsNone(get_job_detail(999))
 
+    def test_semantic_search(self):
+        sql = [1., 0.] + [0.]*1534
+        other = [0., 1.] + [0.]*1534
+        vectors = {q["evidence"]: sql if "SQL" in q["keywords"] else other
+                   for j in self.data["jobs"] for q in j["requirements"]}
+        save_posting(self.data, vectors=vectors, model="demo")
+        with patch("rag.vectors.query_vector", return_value=("demo", sql)):
+            hits = search_jobs("관계형 데이터베이스", semantic=True)
+            self.assertEqual(hits[0]["posting_job_id"], self.ids[0])
+            self.assertEqual(hits[0]["similarity"], 1.)
+            self.assertIn("SQL", hits[0]["excerpt"])
+            self.assertEqual(search_jobs("DB", {"career": "경력"}, semantic=True), [])
+        with patch("rag.vectors.query_vector", return_value=("different", sql)):
+            self.assertEqual(search_jobs("DB", semantic=True), [])
+
     def test_reimport(self):
         self.assertEqual(self.ids, save_posting(self.data))
         self.assertEqual(len(get_job_detail(self.ids[0])["requirements"]), 2)
