@@ -4,14 +4,15 @@ CareerChat은 사용자에게 맞는 채용공고를 추천하고, 지원 조건
 
 ## 첫 실행
 
-### A 포지션 추천 시연
+### A 취업 상담 챗봇 시연
 
 Python 3.12 가상환경에서 `python -m pip install -r requirements-a.txt`를 실행한 뒤 `python -m streamlit run frontend/recommendation.py`로 시작한다. Windows에서 저장소 루트에 .venv가 있다면 run_demo.cmd로도 시작할 수 있다.
 
 - 로컬 시연은 수집 당시 검수한 7개 포지션을 사용한다. DB와 원문, 미리 생성한 벡터는 Git에 포함하지 않는다. A PC에서 로컬 DB를 다시 만들 때는 `python -m ingestion.prototype`을 사용한다.
 - Supabase는 현재 접수 중인 데이터만 사용한다. A가 검수한 로컬 자료를 추가하려면 `python -m ingestion.prototype --publish`를 사용한다. 동일 외부 ID는 건너뛰고 실패 시 일괄 롤백한다. 팀원은 별도 데이터를 받아 적재할 필요가 없다.
-- 기본 시연은 신입 → 클라우드 교육과정 선택 → 클라우드 SE 지원 조건 확인 → 경력 3년으로 변경 → CKA 조건 확인 → 계약직 필터 적용 순서다. 직접 질문 입력만 OpenAI API를 호출한다. 이름과 스펙은 질문에 포함하지 않는다.
-- 통합 화면에서는 `frontend.recommendation.render()`를 호출한다. 선택 결과는 Streamlit 세션의 profile과 selected_job에서 읽는다. 서버 모드에서만 posting_job_id를 B에 전달한다. 팀원이 로컬 자료 없이 실행하면 서버 모드에서 키워드 또는 직접 질문을 이용할 수 있다.
+- 대화 예시로 “네트워크를 공부한 신입이야. 공고 추천해 줘” → “그중 서울만 보여줘” → “두 번째 공고 우대사항은?” → “그럼 자격증은 필수야?”를 차례로 입력한다. 직전 목록의 번호를 사용한다. 새 대화나 설정 변경 시 기록과 조건을 초기화한다.
+- `OPENAI_API_KEY`가 있으면 AI 답변이 기본으로 켜진다. 예시 질문 버튼도 실제 대화로 처리한다. 최근 대화와 검색 조건, 조회된 공고 요건을 OpenAI에 전송하며 API 비용이 발생한다. 개인정보를 입력하지 않는다. 설정에서 AI를 끄면 규칙 기반 검색과 공고 원문 확인만 가능하다.
+- 통합 화면에서는 `frontend.recommendation.render()`를 호출한다. 세션의 `dialog`에 대화별 조건과 선택 내역이 있고 `turns`에 화면에 표시할 대화가 있다. Supabase에서 한 포지션을 선택하면 B가 사용할 수 있도록 `posting_job_id`를 세션에 둔다. 로컬 ID는 전달하지 않는다.
 
 현재 [v3 함수 명세](examples/career_api_v3/CareerChat_API_v3.md)와 A 담당 공고 적재·검색은 저장소 루트에서 다음과 같이 확인한다.
 

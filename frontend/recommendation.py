@@ -1,161 +1,142 @@
-"""Streamlit A 화면. 공통 UI에서는 render()를 호출한다."""
+"""CareerChat Streamlit 대화 화면."""
 from html import escape
 from pathlib import Path
-from urllib.parse import urlsplit
 import sys
+from urllib.parse import urlsplit
 
 import streamlit as st
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from ingestion.prototype import DB
-from rag.recommend import candidates, presets, recommend, tokens
+from rag.conversation import Conversation
+from rag.models import setting
 
 
-def safe(value):
-    return escape(str(value or ""))
-
-
-STYLE = """
+ICON = """<svg viewBox="0 0 48 48" aria-hidden="true" fill="none">
+<rect x="2" y="2" width="44" height="44" rx="15" fill="#04664f"/>
+<path d="M13 18a5 5 0 0 1 5-5h12a5 5 0 0 1 5 5v9a5 5 0 0 1-5 5h-7l-8 5v-6a5 5 0 0 1-2-4z" fill="#fff"/>
+<path d="M18 25l4-4 4 3 5-6m-5 0h5v5" stroke="#06745a" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.2"/></svg>"""
+CSS = """
 <style>
-.stMainBlockContainer{max-width:1220px;padding-top:3.4rem;padding-bottom:3rem}
-[data-testid="stSidebar"]{background:#f4f7f6;border-right:1px solid #e2ebe8}
-[data-testid="stSidebarUserContent"]{padding-top:1.6rem}
-[data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.8rem}
-[data-testid="stVerticalBlockBorderWrapper"]{border-color:#dce6e3!important}
-.brand{font-size:23px;font-weight:850;letter-spacing:-1px;margin-bottom:10px}
-.brand b{display:inline-block;background:#096855;color:white;padding:3px 10px;border-radius:10px;margin-right:9px}
-.overline{font-size:11px;letter-spacing:1.8px;font-weight:800;color:#08705b;margin:2px 0 6px}
-.headline{font-size:clamp(26px,3vw,36px);font-weight:800;letter-spacing:-1.5px;line-height:1.3}
-.sub{font-size:14px;color:#546973;margin:7px 0 8px;line-height:1.6}
-.num{font-size:13px;color:#08715c;font-weight:750;letter-spacing:1px}
-.job{font-weight:800;font-size:22px;letter-spacing:-.7px;margin:3px 0}
-.meta{font-size:14px;color:#536971;line-height:1.65}
-.pill{display:inline-block;background:#e2f4eb;color:#106249;font-size:12px;padding:4px 9px;
-border-radius:6px;font-weight:650;margin:2px 5px 2px 0}
-.proof{border-left:3px solid #50b999;padding:10px 14px;margin:12px 0 3px;
-background:#f3f9f7;font-size:14px;line-height:1.7;border-radius:0 7px 7px 0}
-.proof b{display:block;color:#126553;font-size:12px;margin-bottom:2px}
-.rule{font-size:14px;padding:9px 0;border-bottom:1px solid #e8eeec;line-height:1.6}
-.rule span{color:#657781;margin-right:9px;font-size:12px}
+.stMainBlockContainer{max-width:870px;padding:1.7rem 2rem 4rem}
+.stApp{background:radial-gradient(ellipse at 50% 15%,#f0faf6 0%,#fbfcfc 52%,#fafbfb 100%)}
+header[data-testid=stHeader]{background:transparent;height:0}
+[data-testid=stToolbar],#MainMenu,[data-testid=stDecoration]{display:none}
+[data-testid=stBottomBlockContainer]{max-width:870px;padding:1rem 2rem 1.5rem}
+[data-testid=stBottom]>div{background:transparent}
+[data-testid=stChatInput]{background:white;border:1px solid #a8c5b9;border-radius:20px;
+box-shadow:0 6px 22px #1743380d;padding:9px 10px}
+[data-testid=stChatInput] textarea{font-size:16px;line-height:1.55}
+.brand,.bot{display:flex;align-items:center;gap:9px;letter-spacing:-.6px;font-weight:800;color:#123e36}
+.brand{font-size:22px}.brand svg{width:37px}.bot svg{width:30px}.bot{font-size:16px;margin-top:10px}
+.hero{text-align:center;margin:clamp(28px,9vh,110px) auto 26px}
+.hero svg{width:64px;filter:drop-shadow(0 7px 10px #11513d20)}
+.hero h1{font-size:clamp(27px,4.2vw,38px);letter-spacing:-1.8px;font-weight:800;line-height:1.3;color:#123c34;padding:16px 0 12px}
+.hero p{color:#546e68;font-size:16px;letter-spacing:-.25px;line-height:1.65;margin:0}
+.mymsg{margin:18px 0 0 auto;width:fit-content;max-width:87%;background:#096855;color:white;
+padding:13px 19px;border-radius:19px 19px 4px 19px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+[data-testid=stButton] button{border-radius:14px;border:1px solid #d5e3de;background:#ffffff;color:#204940;
+min-height:42px;box-shadow:0 2px 4px #07251e04}
+[data-testid=stButton] button:hover{background:#edf9f4;border-color:#62aa92}
+[class*=st-key-starter] button{min-height:74px;justify-content:flex-start;text-align:left;padding:13px 18px}
+[class*=st-key-starter] button p{font-size:15px;font-weight:550}
+.ref{padding:11px 0 12px;border-bottom:1px solid #e0ebe6;font-size:15px;color:#526861;line-height:1.65}
+.ref small{font-size:12px;color:#657f76}.ref a,.ref a:visited{color:#075b49;text-decoration:none;font-weight:700}
+.ref a:hover{text-decoration:underline}.ref b{color:#168466;margin-right:8px}
+.scope{text-align:center;font-size:13px;line-height:1.6;color:#637c72;margin:10px 0 8px}
+[data-testid=stMarkdownContainer] p,[data-testid=stMarkdownContainer] li{line-height:1.75}
+@media(max-width:640px){.stMainBlockContainer{padding:1rem}.hero{margin:20px auto 14px}
+[data-testid=stBottomBlockContainer]{padding:8px 14px 14px}[class*=st-key-starter] button{min-height:52px}}
 </style>"""
 
+PROMPTS = [
+    ("신입인데 서울에서 지원할 곳을 찾아줘", ":material/travel_explore:"),
+    ("정보처리기사가 있으면 어디에 유리해?", ":material/workspace_premium:"),
+    ("클라우드 SE 신입 필수 조건이 뭐야?", ":material/cloud_queue:"),
+    ("경력 3년이야. 정규직을 추천해 줘", ":material/business_center:"),
+]
 
-def html(body):
-    st.markdown(body, unsafe_allow_html=True)
 
-
-@st.cache_data(show_spinner=False)
-def read_presets(timestamp):
-    return presets()
+def response(reply):
+    st.markdown('<div class="bot">'+ICON+'CareerChat</div>', unsafe_allow_html=True)
+    st.markdown(reply["answer"])
+    sources = reply["sources"]
+    if sources:
+        links = []
+        for i, item in enumerate(sources,1):
+            link = item["url"] or ""
+            title = escape(item["title"])
+            if urlsplit(link).scheme in ("https","http"):
+                title = f'<a target="_blank" rel="noopener noreferrer" href="{escape(link)}">{title} ↗</a>'
+            if not reply["detail"]:
+                st.markdown(f'<div class="ref"><b>{i}.</b>{title}　<small>{escape(item["company"])} · '
+                            f'{escape(item["employment"] or "고용형태 미기재")}</small><br>'
+                            f'{escape(item["evidence"])}</div>',unsafe_allow_html=True)
+            else:
+                links.append(title)
+        if links:
+            st.markdown('<div class="ref"><small>공고 원문　</small>'+"　".join(links)+"</div>",unsafe_allow_html=True)
+    if reply["mode"] != "OpenAI · 공고 검색":
+        st.caption(reply["mode"])
 
 
 def render():
-    st.session_state.pop("posting_job_id", None)
-    st.session_state.pop("selected_job", None)
-    html(STYLE)
-    with st.sidebar:
-        html('<div class="brand"><b>C</b>CareerChat</div>')
-        source = st.radio("데이터", ["로컬 시연", "Supabase"], horizontal=True, index=0 if DB.exists() else 1)
-        st.subheader("내 프로필")
-        track = st.radio("지원 전형", ["신입", "경력"], horizontal=True)
-        years = st.number_input("경력 연수", 0, 60, 3) if track == "경력" else 0
-        skills = st.text_input("기술 · 쉼표로 구분", "네트워크, VPN, 클라우드")
-        certs = st.text_input("보유 자격증", "정보처리기사")
-        with st.expander("역량 분석용 추가 정보"):
-            major = st.text_input("전공", "소프트웨어")
-            gpa = st.number_input("학점 · 4.5 만점", 0., 4.5, 3.7, .1)
-            projects = st.text_area("프로젝트 경험", placeholder="한 줄에 하나씩 입력하세요")
-            st.caption("전공·학점·프로젝트는 B의 분석에 전달하며 추천 순위에는 반영하지 않아요.")
-        st.subheader("근무 조건")
-        region = st.selectbox("선호 지역", ["전국","서울","부산","광주","전남","대구","울산","경기"], index=1)
-        strict = st.checkbox("선호 지역만 보기", disabled=region=="전국")
-        employment = st.selectbox("고용형태", ["전체","정규직","계약직","인턴","채용연계형 인턴"])
-        priority = st.radio("가장 중요한 기준", ["직무","보유 역량","근무지"], horizontal=True)
-    profile = dict(major=major, gpa=gpa, gpa_scale=4.5, career=track, experience_years=years,
-                   skills=tokens(skills), certificates=tokens(certs), projects=projects.splitlines(),
-                   preferences={"location": [region]} if region != "전국" else {})
-    st.session_state["profile"] = profile
-    local = source == "로컬 시연"
-    html('<div class="overline">CAREERCHAT &nbsp; / &nbsp; 01 &nbsp; RECOMMEND</div>'
-         '<div class="headline">내 조건에 맞는 포지션 찾기</div>'
-         '<div class="sub">관심 업무와 가까운 공고를 찾고, 추천 근거를 원문에서 확인하세요.</div>')
-    if local and not DB.exists():
-        st.info("로컬 시연 자료가 없습니다. 왼쪽에서 Supabase를 선택하세요.")
-        return
-    file = DB.parent / "vectors.json"
-    qs = read_presets(file.stat().st_mtime_ns if file.exists() else 0)
-    left,right = st.columns([1.35,1])
-    interest = left.selectbox("관심 업무 · 의미 검색", [*qs,"키워드만 검색","직접 질문 입력"])
-    keyword = right.text_input("공고 안에서 찾기", placeholder="예: 클라우드, VPN, CCNA")
-    vector = qs.get(interest)
-    if interest == "직접 질문 입력":
-        text = st.text_input("찾고 싶은 업무나 경험", placeholder="예: 고객사 네트워크를 운영하는 일")
-        if st.button("질문 임베딩 생성", disabled=not text.strip(), help="입력한 질문만 OpenAI에 전송하며 비용이 발생합니다."):
-            from rag.vectors import query_vector
-            try:
-                st.session_state["custom_vector"] = (text, query_vector(text))
-            except Exception:
-                st.error("질문 임베딩을 만들지 못했어요. API 키와 네트워크를 확인하세요.")
-        last, vector = st.session_state.get("custom_vector",(None,None))
-        if text != last:
-            vector = None
-            st.caption("질문 입력 후 버튼을 누르세요. 현재는 키워드만 적용됩니다.")
-    st.caption("진인프라 1개 공고 · 7개 포지션 · 수집 시점 기준 · 외부 API 없이 기본 질문 검색 가능"
-               if local else "Supabase · 접수 중으로 확인된 공고만 표시")
-    try:
-        rows = candidates(track, "local" if local else "supabase", vector)
-    except Exception:
-        st.error("데이터를 불러올 수 없어요. DB 연결을 확인하거나 로컬 시연으로 전환하세요.")
-        return
-    hits = recommend(rows, profile, region=region, employment=employment, priority=priority,
-                     keyword=keyword, strict=strict, top_k=10)
-    if not hits:
-        st.info("이 조건에 맞는 포지션이 없어요. 검색어를 지우거나 지역·고용형태 조건을 넓혀 보세요.")
-        return
-    st.subheader(f"추천 포지션 {len(hits)}개")
-    with st.expander("추천 순위 계산 기준"):
-        st.write("지원 전형과 경력 연수, 고용형태를 먼저 적용합니다. 지역은 ‘선호 지역만 보기’를 켰을 때만 필수입니다.")
-        weights = {"직무":"70 / 20 / 10", "보유 역량":"30 / 60 / 10", "근무지":"30 / 15 / 55"}
-        st.write(f"원문 유사도 / 보유 키워드 일치 / 선호 지역 순으로 가중치 {weights[priority]}을 적용합니다. 키워드는 최대 4개까지 반영합니다.")
-        st.caption("유사도는 질문과 원문 간 코사인 유사도입니다. 합격 가능성이나 지원 자격 충족 여부를 의미하지 않습니다.")
-    for idx, hit in enumerate(hits,1):
-        with st.container(border=True):
-            a,b = st.columns([3,1])
-            with a:
-                html(f'<div class="num">{idx:02d} &nbsp; {safe(hit["company"])}</div>'
-                     f'<div class="job">{safe(hit["role"])}</div>'
-                     f'<div class="meta">{safe(hit["location"] or "지역 미기재")} &nbsp; · &nbsp; {safe(hit["employment_type"] or "고용형태 미기재")} &nbsp; · &nbsp; {safe(hit["career"])}</div>')
-            with b:
-                if urlsplit(hit["source_url"] or "").scheme in ("http","https"):
-                    st.link_button("공고 원문 ↗",hit["source_url"],width="stretch")
-                if "similarity" in hit["best"]:
-                    st.caption(f'원문 유사도 {hit["best"]["similarity"]:.3f}')
-            tags = (["선호 지역"] if hit["local"] else []) + [f"{t} 언급" for t in hit["matched"]]
-            best = hit["best"]
-            label = "필수" if best["kind"]=="required" else "우대"
-            html("".join(f'<span class="pill">{safe(t)}</span>' for t in tags) +
-                 f'<div class="proof"><b>추천 근거 · {label}</b>{safe(best["evidence"])}</div>')
-            reqs = hit["requirements"]
-            n = sum(r["kind"]=="required" for r in reqs)
-            with st.expander(f"지원 조건 전체 보기　 필수 {n}개 · 우대 {len(reqs)-n}개"):
-                for kind, name in [("required","필수 조건"),("preferred","우대 사항")]:
-                    st.markdown(f"**{name}**")
-                    html("".join(f'<div class="rule"><span>{safe(r["applies_to"])}</span>{safe(r["evidence"])}</div>'
-                                 for r in reqs if r["kind"]==kind) or "기재 없음")
-            key = (source,hit["posting_job_id"])
-            if st.button("포지션 선택" if st.session_state.get("choice")!=key else "✓ 선택한 포지션",
-                         key=f"select-{key}", type="primary" if st.session_state.get("choice")==key else "secondary"):
-                st.session_state["choice"]=key
-                st.rerun()
-            if st.session_state.get("choice")==key:
-                st.session_state["selected_job"]=hit
-                if not local:
-                    st.session_state["posting_job_id"]=hit["posting_job_id"]
-                st.caption("로컬 시연용 선택 · 서버 분석에는 Supabase에서 다시 선택하세요." if local
-                           else f'분석용 포지션 ID {hit["posting_job_id"]} · 프로필과 함께 선택됨')
+    st.markdown(CSS,unsafe_allow_html=True)
+    brand, reset, options = st.columns([5,1.5,1.3],vertical_alignment="center")
+    brand.markdown('<div class="brand">'+ICON+'CareerChat</div>', unsafe_allow_html=True)
+    clear = reset.button("새 대화",icon=":material/edit_square:",width="stretch")
+    with options.popover("설정",width="stretch"):
+        sources = ["로컬 시연", "Supabase"] if DB.exists() else ["Supabase"]
+        source = "local" if st.radio("공고 데이터",sources)=="로컬 시연" else "supabase"
+        online = st.toggle("AI 답변",value=bool(setting("OPENAI_API_KEY")),disabled=not setting("OPENAI_API_KEY"))
+        st.caption("AI 답변을 켜면 최근 대화와 검색한 공고 요건을 OpenAI에 전송합니다. 끄면 기본 검색만 사용합니다. 설정을 바꾸면 새 대화를 시작합니다.")
+    if clear or "dialog" not in st.session_state or st.session_state.dialog.source != source or st.session_state.get("online") != online:
+        st.session_state.online = online
+        st.session_state.dialog = Conversation(source)
+        st.session_state.turns = []
+        st.session_state.pop("pending",None)
+        st.session_state.pop("posting_job_id",None)
+    dialog, turns = st.session_state.dialog, st.session_state.turns
+    scope = "진인프라 채용공고 1건 · 7개 포지션 · 수집 시점 기준" if source=="local" else "Supabase · 접수 중인 공고 기준"
+    starter = None
+    if not turns and "pending" not in st.session_state:
+        st.markdown('<div class="hero">'+ICON+'<h1>어떤 일을 찾고 있어요?</h1>'
+                    '<p>쌓아 온 경험이나 원하는 근무 조건을 편하게 말해 주세요.<br>'
+                    '공고를 찾아보고, 어떤 점이 유리한지 함께 살펴볼게요.</p></div>',unsafe_allow_html=True)
+        for i,(msg,icon) in enumerate(PROMPTS):
+            if i%2==0:
+                cols=st.columns(2)
+            if cols[i%2].button(msg, icon=icon, width="stretch",key=f"starter{i}"):
+                starter=msg
+        st.markdown(f'<div class="scope">{scope}<br>AI 답변은 OpenAI를 사용합니다. 연락처나 민감한 정보는 입력하지 마세요.</div>',unsafe_allow_html=True)
+    else:
+        st.caption(scope)
+    for text,reply in turns:
+        st.markdown(f'<div class="mymsg">{escape(text)}</div>',unsafe_allow_html=True)
+        response(reply)
+    message = st.chat_input("경험이나 희망 조건을 말해 주세요" if not turns else "이어서 물어보세요. 두 번째 공고의 우대사항은?",max_chars=1600,disabled="pending" in st.session_state)
+    if (starter or message) and "pending" not in st.session_state:
+        st.session_state.pending = starter or message
+        st.rerun()
+    if "pending" in st.session_state:
+        text = st.session_state.pop("pending")
+        st.markdown(f'<div class="mymsg">{escape(text)}</div>', unsafe_allow_html=True)
+        status = st.empty()
+        status.caption("질문에서 희망 조건을 확인하고 있어요…")
+        try:
+            reply = dialog.ask(text,online=online,progress=status.caption)
+        except Exception:
+            reply = dict(answer="공고를 불러오지 못했어요. 설정에서 데이터 연결을 확인하고 다시 질문해 주세요.",sources=[],mode="연결 오류")
+        status.empty()
+        turns.append((text,reply))
+        st.session_state.pop("posting_job_id",None)
+        if source=="supabase" and len(dialog.selected)==1:
+            st.session_state["posting_job_id"]=dialog.selected[0]
+        st.rerun()
 
 
 if __name__ == "__main__":
-    st.set_page_config(page_title="CareerChat · 공고 추천", layout="wide", initial_sidebar_state="expanded")
+    st.set_page_config(page_title="CareerChat · 취업 상담",layout="centered",initial_sidebar_state="collapsed")
     render()
