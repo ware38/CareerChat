@@ -1,0 +1,40 @@
+{
+  "status": "ok",
+  "answer": "데이터 분석 직무의 필수·우대 조건을 확인해 주세요.",
+  "sources": [
+    {
+      "posting_id": 1,
+      "posting_job_id": 101,
+      "company": "예시기업",
+      "company_size": "중견기업",
+      "sector": "민간",
+      "source_url": null,
+      "role": "데이터 분석",
+      "career": "신입",
+      "employment_type": "정규직",
+      "experienced_min_years": null,
+      "experienced_max_years": null,
+      "excerpt": "SQL 활용이 필수 / Python 프로젝트 경험을 우대"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "required",
+      "name": "SQL",
+      "evidence": "SQL 활용이 필수",
+      "result": "met"
+    },
+    {
+      "kind": "preferred",
+      "name": "Python 프로젝트 경험",
+      "evidence": "Python 프로젝트 경험을 우대",
+      "result": "unknown"
+    }
+  ],
+  "stats": {
+    "skill": "SQL",
+    "matched": 1,
+    "total": 1,
+    "rate": 1.0
+  }
+}
