@@ -1,6 +1,6 @@
 # 취업 설계 AI 챗봇
 
-사용자 경험과 채용공고의 필수 조건 및 우대사항을 비교하고 근거 문장을 함께 보여주는 팀 프로젝트입니다.
+CareerChat은 사용자에게 맞는 채용공고를 추천하고, 지원 조건을 공고 원문과 대조한 뒤, 부족한 역량을 보완할 취업 준비 계획을 제안합니다.
 
 ## 첫 실행
 
@@ -14,15 +14,19 @@ python examples/career_api_v1/contracts.py
 
 ## 협업
 
-| 담당 | 작업 브랜치 | 주요 경로 |
+| 담당 | 작업 브랜치 | 담당 기능 |
 |---|---|---|
-| A | `feature/data-rag` | `database/`, `ingestion/`, `rag/` |
-| B | `feature/llm-agent` | `agent/` |
-| C | `feature/frontend` | `frontend/` |
+| A | `feature/job-recommendation` | 공고 수집과 전처리, 임베딩, 맞춤 검색과 추천 근거 |
+| B | `feature/skill-analysis` | 직무기술서 분석, 지원 자격 확인, 부족 역량 진단과 통계 |
+| C | `feature/career-roadmap` | MCP와 NCS 자료 조회, 자격증 추천과 개인별 학습 계획 |
+
+A가 추천한 모집 직무의 ID와 사용자 프로필을 B가 받아 분석합니다. C는 분석 결과와 부족한 역량을 바탕으로 준비 순서를 제시합니다. 각 기능은 예시 입력만으로도 따로 테스트할 수 있게 만듭니다.
+
+공통 모듈은 A가 DB와 벡터 검색, B가 LLM 호출, C가 Streamlit 기본 화면을 관리합니다. 각자 담당 기능의 화면을 구현하고 통합 테스트는 함께 진행합니다.
 
 DB 설계와 모듈 간 입출력 형식은 함께 정합니다. 변경할 때는 영향을 받는 함수와 예시 응답을 PR에 적습니다.
 
-1. 각자 작업 브랜치에서 변경 내용을 커밋합니다.
+1. `git fetch origin --prune`으로 원격 목록을 갱신한 뒤 `git switch feature/job-recommendation`처럼 본인 브랜치로 전환해 변경 내용을 커밋합니다. 이전 브랜치에 로컬 작업이 있다면 먼저 보존하고 새 브랜치로 옮깁니다.
 2. `develop`을 대상으로 PR을 열고 테스트 방법과 결과를 남깁니다.
 3. A가 변경 내용을 검토하고 통합합니다. 함께 실행을 확인한 버전만 `main`에 반영합니다.
 
