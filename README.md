@@ -4,6 +4,22 @@ CareerChat은 사용자에게 맞는 채용공고를 추천하고, 지원 조건
 
 ## 첫 실행
 
+### Docker로 챗봇 실행하기
+
+Windows에서는 Docker Desktop을 Linux 컨테이너 모드로 시작한다. OCI 서버에서는 Docker Engine과 Compose 플러그인이 필요하다. 저장소 루트에서 기존 `.env`를 사용한다. 처음 설치할 때만 `.env.example`을 `.env`로 복사해 Supabase 연결 문자열 `DATABASE_URL`을 설정한다. `OPENAI_API_KEY`는 실행 셸의 환경변수나 `.env`에서 읽는다. 키를 생략하면 기본 검색만 가능하다.
+
+```sh
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Windows에서는 위 절차를 `run_docker.cmd`로 실행할 수 있다. 브라우저에서 [CareerChat](http://127.0.0.1:8501)을 연다. 포트가 사용 중이면 기존 시연을 종료하거나 `.env`에 `CAREERCHAT_PORT=8502`를 추가하고 접속 포트도 바꾼다. 코드를 변경하면 빌드 명령을 다시 실행한다. 로그 확인은 `docker compose logs --tail 50 chatbot`, 종료는 `docker compose down`을 사용한다.
+
+이미지에는 로컬 시연 DB, 수집 자료, 인증 정보를 넣지 않는다. 시작할 때 공고 수집이나 임베딩을 실행하지 않는다. Windows OCR은 기존 Windows 환경에서 실행한다. 상태 검사는 Streamlit 응답만 확인한다.
+
+OCI에서는 서버에 별도로 환경변수를 설정한다. 조회용 DB 계정을 권장한다. 기본 포트는 서버 내부에서만 접근할 수 있다. 개인 시연은 PC에서 `ssh -N -L 8502:127.0.0.1:8501 USER@HOST`로 연결한 뒤 http://127.0.0.1:8502 에서 확인한다. USER와 HOST는 교육처가 제공한 값으로 바꾼다. 외부 공개 전에는 교육처의 인증 및 HTTPS 구성을 확인한다. 키가 포함되는 `docker compose config` 출력은 공유하지 않는다.
+
 ### A 취업 상담 챗봇 시연
 
 Python 3.12 가상환경에서 `python -m pip install -r requirements-a.txt`를 실행한 뒤 `python -m streamlit run frontend/recommendation.py`로 시작한다. Windows에서 저장소 루트에 .venv가 있다면 run_demo.cmd로도 시작할 수 있다.

@@ -1,0 +1,102 @@
+"""검수한 백엔드 9개 포지션의 캐시를 검증하고 --save 시 한 번에 저장한다."""
+import argparse
+import json
+import math
+import sqlite3
+from pathlib import Path
+
+import psycopg
+
+from database.connection import connect, init_demo, run
+from ingestion.index_job import bundle
+from ingestion.load import save_posting
+from rag.jobs import _rows
+from rag.vectors import model_name
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def batch(model):
+    manifest = read(Path("data/private/backend_review.json"))
+    items = {}
+    for entry in manifest["positions"]:
+        name = entry["file"]
+        if Path(name).name != name or not name.endswith(".reviewed.json"):
+            raise ValueError("검수 파일명 확인 필요")
+        data = read(Path("data/processed") / name)
+        job, = data["jobs"]
+        key = data["source_site"], data["source_posting_id"], job["source_position_id"]
+        if key in items or key[2] != data["selected_source_position_id"]:
+            raise ValueError("포지션 ID 확인 필요")
+        cache = Path("data/private/p03") / name
+        if not cache.is_file():
+            raise ValueError(f"임베딩 캐시 누락 {name}")
+        vectors, query = bundle(data, "백엔드 개발 Kubernetes", model, cache)
+        if set(vectors) != {r["evidence"] for r in job["requirements"]}:
+            raise ValueError("근거와 벡터 불일치")
+        items[key] = data, vectors, query
+    if len(items) != 9 or sum(len(v) for _, v, _ in items.values()) != 126:
+        raise ValueError("검수 규모 불일치")
+    return items
+
+
+def publish(db, items, model, verify_only=False):
+    for key, (data, vectors, query) in items.items():
+        found = run(db, """SELECT posting_job_id FROM postings JOIN posting_jobs USING(posting_id)
+            WHERE source_site=%s AND source_posting_id=%s AND source_position_id=%s""", key).fetchone()
+        if found:
+            jid = found["posting_job_id"]
+        elif verify_only:
+            raise ValueError(f"저장 누락 {key}")
+        else:
+            jid, = save_posting(data, vectors=vectors, model=model, connection=db)
+        job, = data["jobs"]
+        actual, = _rows(db, job_id=jid)
+        for field in ("role", "location", "employment_type", "experienced_min_years", "experienced_max_years", "career"):
+            if actual[field] != job[field]:
+                raise ValueError(f"포지션 불일치 {jid} {field}")
+        def normalized(reqs):
+            return sorted((r["kind"], r["name"], r["applies_to"], r["evidence"],
+                           sorted(r["keywords"])) for r in reqs)
+        if normalized(actual["requirements"]) != normalized(job["requirements"]):
+            raise ValueError(f"요건 불일치 {jid}")
+        hits, = _rows(db, job_id=jid, vector=(model, query))
+        scores = [r["similarity"] for r in hits["requirements"]]
+        if len(scores) != len(vectors) or not all(map(math.isfinite, scores)):
+            raise ValueError(f"벡터 검색 실패 {jid}")
+        print(jid, job["role"], len(scores), round(max(scores), 3), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--save", action="store_true")
+    args = parser.parse_args()
+    model = model_name()
+    items = batch(model)
+    if not args.save:
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        init_demo(db)
+        publish(db, items, model)
+        publish(db, items, model, verify_only=True)
+        print("임시 DB 검증 통과")
+        return
+    with connect() as db:
+        if not isinstance(db, psycopg.Connection):
+            raise ValueError("PostgreSQL 연결 필요")
+        db.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        publish(db, items, model)
+    with connect() as db:
+        db.execute("SET TRANSACTION READ ONLY")
+        publish(db, items, model, verify_only=True)
+    print("P0-3 저장 및 재조회 완료 | 9개 포지션 | 126개 벡터")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except psycopg.Error as exc:
+        raise SystemExit(f"PostgreSQL 오류 {type(exc).__name__} {exc.sqlstate or ''}") from None

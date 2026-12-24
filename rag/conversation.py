@@ -76,9 +76,11 @@ def offline_plan(text):
         if term.lower() in text.lower():
             info["role"] = term
             break
+    if re.search(r"\bback[- ]?end",text,re.I):
+        info["role"] = "백엔드"
     if re.search("모든 직무|직무 무관|직무 전체",text):
         info["role"] = "전체"
-    words = re.findall(r"정보처리기사|정보보안기사|CCNA|CKA|VPN|네트워크|클라우드|서버|컨설팅|영업|Docker|Kubernetes",text,re.I)
+    words = re.findall(r"정보처리기사|정보보안기사|CCNA|CKA|VPN|네트워크|클라우드|서버|컨설팅|영업|Docker|Kubernetes|Kotlin|Python|Java(?!Script)|Spring|Kafka|AWS|PHP",text,re.I)
     if words:
         info["topic"] = " ".join(words)
         if re.search("있어|있고|가진|갖고|보유|땄|해봤", text):
@@ -88,6 +90,52 @@ def offline_plan(text):
 
 def title(r):
     return f"{r['role']} · {r['location'] or '지역 미기재'}"
+
+
+def role_key(role):
+    value = re.sub(r"[\s·/-]+", "", role.casefold()).replace("backend", "백엔드")
+    return re.sub(r"(?:백엔드)+(?:개발자?|엔지니어|developer|engineer)?", "백엔드", value)
+
+
+def evidence_answer(text, rows, detail, skills):
+    """같은 기술의 필수·우대 문구가 다를 때 원문으로 구분한다."""
+    if not rows or (detail and len(rows) != 1):
+        return None
+    row = rows[0]
+    reqs = row["requirements"]
+    def lines(items):
+        return "\n".join("- **" + ("필수" if r["kind"] == "required" else "우대")
+                         + "** · " + " ".join(r["evidence"].split()) for r in items)
+    heading = f"**{row['company']} · {title(row)}**"
+    if not detail and re.search(r"개발\s*경험[이가은는]*\s*(?:전혀\s*)?없", text):
+        years = [r for r in reqs if r["kind"] == "required" and
+                 re.search(r"개발\s*경험.{0,8}\d+\s*년\s*이상", r["evidence"]) and
+                 "이에 준하는" not in r["evidence"]]
+        if years:
+            return heading + "\n\n말씀하신 경험으로는 다음 필수 조건을 충족하기 어려워요.\n\n" + lines(years)
+    tags = set() if detail else {s.casefold() for s in skills}
+    by_kind = {"required": set(), "preferred": set()}
+    matches = []
+    for req in reqs:
+        keywords = {k.casefold() for k in req["keywords"]}
+        related = {k for k in keywords if k in tags or
+                   re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", text.casefold())}
+        if related:
+            matches.append(req)
+            by_kind[req["kind"]].update(related)
+    if detail and matches and re.search("필수|우대", text):
+        if "우대만" in text or "우대사항만" in text:
+            matches = [r for r in matches if r["kind"] == "preferred"]
+        elif "필수만" in text or "필수조건만" in text:
+            matches = [r for r in matches if r["kind"] == "required"]
+        if not matches:
+            return heading + "\n\n해당 구분에는 언급이 없어요."
+        return heading + "\n\n" + lines(matches)
+    if not detail and by_kind["required"] & by_kind["preferred"]:
+        bounds = [r for r in reqs if r["kind"] == "required" and re.search(r"경력\s*\d+\s*년", r["evidence"])]
+        return heading + "\n\n말씀하신 기술과 관련된 조건을 구분했어요.\n\n" + lines(
+            [r for r in reqs if r in bounds or r in matches]) + "\n\n다른 필수 조건도 확인해 볼까요?"
+    return None
 
 
 def fallback_answer(text, rows, detail):
@@ -167,8 +215,7 @@ class Conversation:
             rows = candidates(track,self.source)
         role = f.get("role","전체")
         if role and role!="전체" and not targets:
-            clean = lambda s: re.sub(r"[\s·/]+","",s.casefold())
-            rows = [r for r in rows if clean(role) in clean(r["role"])]
+            rows = [r for r in rows if role_key(role) in role_key(r["role"])]
         region = f.get("region","전국")
         prefs = dict(skills=self.skills,certificates=[],career=track,experience_years=f.get("years"))
         hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
@@ -234,8 +281,10 @@ class Conversation:
                     hits, detail, answer = self.retrieve(text,plan,api)
                     used = True
                     if hits:
+                        answer = evidence_answer(text, hits, detail, self.skills)
+                    if hits and not answer:
                         records = []
-                        for r in hits:
+                        for r in (hits if detail else hits[:1]):
                             records.append({k:r[k] for k in ("company","role","location",
                                           "employment_type","career","matched")} |
                                           {"conditions":[[q["kind"],q["applies_to"],q["evidence"]] for q in r["requirements"]]})
@@ -255,7 +304,7 @@ class Conversation:
                 mode = "AI 연결 실패 · 기본 검색"
         if not used:
             hits, detail, answer = self.retrieve(text,offline_plan(text))
-        answer = answer or fallback_answer(text,hits,detail)
+        answer = answer or evidence_answer(text,hits,detail,self.skills) or fallback_answer(text,hits,detail)
         sources = [dict(id=r["posting_job_id"],title=title(r),company=r["company"],url=r["source_url"],
                         evidence=r["best"]["evidence"],employment=r["employment_type"]) for r in hits]
         note = "\n".join(f"{i}. {s['title']}" for i,s in enumerate(sources,1)) if not detail else ""

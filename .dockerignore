@@ -1,0 +1,17 @@
+**
+!requirements-a.txt
+!.streamlit/
+!.streamlit/config.toml
+!agent/
+!agent/*.py
+!database/
+!database/*.py
+!database/schema_v3.sql
+!frontend/
+!frontend/*.py
+!ingestion/
+!ingestion/*.py
+!rag/
+!rag/*.py
+!schemas/
+!schemas/*.py
