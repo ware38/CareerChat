@@ -109,8 +109,11 @@ class JobKoreaTest(unittest.TestCase):
                     "experienced_max_years": None, "requirements": [
                         {"kind": "required", "name": "SQL", "evidence": "SQL 필수",
                          "applies_to": "공통", "keywords": ["SQL"]}]}]
-        client.responses.create.side_effect = [
-            SimpleNamespace(status="completed", output_text=json.dumps(a)) for a in answers]
+        from schemas.posting_extraction import Job
+        client.responses.create.return_value = SimpleNamespace(
+            status="completed", output_text=json.dumps(answers[0]))
+        client.responses.parse.return_value = SimpleNamespace(
+            status="completed", output_parsed=Job.model_validate(answers[1]))
         job, = analyze(draft, client)["jobs"]
         self.assertEqual(job["employment_type"], "정규직")
         self.assertEqual(job["location"], "서울")

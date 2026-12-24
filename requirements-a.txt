@@ -1,7 +1,8 @@
 beautifulsoup4>=4.12,<5
 psycopg[binary]>=3.1,<4
 python-dotenv>=1,<2
-openai>=1.68,<3
+openai>=2,<3
+pydantic>=2,<3
 socksio>=1,<2
 streamlit>=1.52,<2
 pillow>=10,<14

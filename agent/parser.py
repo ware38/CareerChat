@@ -4,9 +4,13 @@
 직접 실행: python -m agent.parser 공고.txt   (API 비용이 조금 발생)
 """
 import json
-import os
 import re
 import sys
+
+from pydantic import ValidationError
+
+from agent.llm import get_client, model_name
+from schemas.posting_extraction import Job, Posting
 
 
 class PostingParseError(Exception):
@@ -24,25 +28,6 @@ OVERVIEW = _object({
     "company": {"type": ["string", "null"]},
     "role_names": {"type": "array", "items": {"type": "string"}},
 })
-# 2단계: 직무 하나의 조건을 뽑는다
-REQUIREMENT = _object({
-    "kind": {"type": "string", "enum": ["required", "preferred"]},
-    "name": {"type": "string"},
-    "evidence": {"type": "string"},
-    "applies_to": {"type": "string", "enum": ["공통", "신입", "경력"]},
-    "keywords": {"type": "array", "items": {"type": "string"}},
-})
-EMPLOYMENT_TYPES = ["정규직", "계약직", "인턴", "채용연계형 인턴", "기타", None]
-JOB = _object({
-    "role": {"type": "string"},
-    "location": {"type": ["string", "null"]},
-    "career": {"type": ["string", "null"], "enum": ["신입", "경력", "신입·경력", "무관", None]},
-    "employment_type": {"type": ["string", "null"], "enum": EMPLOYMENT_TYPES},
-    "experienced_min_years": {"type": ["integer", "null"]},
-    "experienced_max_years": {"type": ["integer", "null"]},
-    "requirements": {"type": "array", "items": REQUIREMENT},
-})
-
 OVERVIEW_RULES = """너는 채용공고에서 회사명과 모집 직무 이름을 찾는 도구다.
 - 원문을 끝까지 읽고 모집 직무를 role_names에 하나도 빠짐없이 적는다.
 - 같은 직무를 여러 근무지에서 따로 뽑으면 '영업(서울)', '영업(대전)'처럼 나눠 적는다.
@@ -107,8 +92,6 @@ def _check_job(job, raw_text):
     if not job["role"].strip():
         raise PostingParseError("직무 이름이 비어 있습니다.")
     employment = job.get("employment_type")
-    if employment not in EMPLOYMENT_TYPES:
-        raise PostingParseError("고용형태를 확인해 주세요.")
     low = job.get("experienced_min_years")
     high = job.get("experienced_max_years")
     if any(v is not None and (type(v) is not int or v < 0) for v in (low, high)):
@@ -192,8 +175,20 @@ def _ask_owners(client, names, sentence, evidence, raw_text):
 
 
 def _ask_model(client, rules, prompt, schema):
+    # 직무 결과는 B의 Pydantic 스키마로 검증하고, 동적 직무 목록은 JSON Schema로 제한한다.
+    if schema is Job:
+        try:
+            response = client.responses.parse(
+                model=model_name(), instructions=rules, input=prompt,
+                text_format=Job, temperature=0, store=False,
+            )
+        except ValidationError as exc:
+            raise PostingParseError("직무 응답의 형식이나 허용값을 확인하세요.") from exc
+        if response.status != "completed" or response.output_parsed is None:
+            raise PostingParseError("직무 분석 결과가 없거나 중간에 끊겼습니다.")
+        return response.output_parsed.model_dump()
     response = client.responses.create(
-        model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
+        model=model_name(),
         instructions=rules,
         input=prompt,
         text={"format": {"type": "json_schema", "name": "posting",
@@ -218,21 +213,21 @@ def _extract(client, rules, prompt, schema, check, raw_text):
     return check(_ask_model(client, rules, prompt, schema), raw_text)
 
 
-def parse_posting(raw_text, client=None):
+def parse_posting(raw_text: str, client=None) -> dict:
     """원문 → {"company", "jobs"}. 직무 이름을 먼저 찾고, 직무마다 따로 조건을 뽑는다."""
     if not raw_text.strip():
         raise PostingParseError("공고 원문이 비어 있습니다.")
     if client is None:
-        from openai import OpenAI
-        client = OpenAI(timeout=60)
+        with get_client() as owned:
+            return parse_posting(raw_text, owned)
     prompt = "채용공고 원문:\n" + raw_text
     overview = _extract(client, OVERVIEW_RULES, prompt, OVERVIEW, _check_overview, raw_text)
     jobs = [
-        _extract(client, JOB_RULES, f"{prompt}\n\n조건을 뽑을 직무: {name}", JOB, _check_job, raw_text)
+        _extract(client, JOB_RULES, f"{prompt}\n\n조건을 뽑을 직무: {name}", Job, _check_job, raw_text)
         for name in overview["role_names"]
     ]
     jobs = list(_remove_mixed(client, overview["role_names"], jobs, raw_text))
-    return {"company": overview["company"], "jobs": jobs}
+    return Posting(company=overview["company"], jobs=jobs).model_dump()
 
 
 if __name__ == "__main__":

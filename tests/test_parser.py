@@ -20,6 +20,11 @@ class FakeClient:
         self.answers, self.status, self.prompts = list(answers), status, []
         self.responses = self
 
+    def parse(self, **kwargs):
+        reply = self.create(**kwargs)
+        parsed = kwargs["text_format"].model_validate_json(reply.output_text)
+        return SimpleNamespace(status=reply.status, output_parsed=parsed)
+
     def create(self, **kwargs):
         self.prompts.append(kwargs["input"])
         answer = self.answers.pop(0)
@@ -35,6 +40,31 @@ def changed(**values):
 
 
 class ParserTest(unittest.TestCase):
+    def test_b_두_직무_연동(self):
+        raw_text = """
+    예시기업 신입사원 채용
+
+    데이터 분석은 정규직,
+    마케팅은 채용연계형 인턴을 모집합니다.
+
+    신입 데이터 분석 직무는 SQL 활용이 필수이며
+    Python 프로젝트 경험을 우대합니다.
+
+    신입 마케팅 직무는 콘텐츠 기획 경험이 필수입니다.
+    """
+        sample = json.loads((ROOT / "examples/career_api_v1/CareerChat_posting_sample_v3.json").read_text(encoding="utf8"))
+        client = FakeClient({**NAMES, "company": sample["company"]}, *sample["jobs"])
+        result = parse_posting(raw_text, client)
+        self.assertEqual(result["company"], sample["company"])
+        self.assertEqual(result["jobs"], sample["jobs"])
+
+    def test_invalid_schema(self):
+        for job in (changed(kind="invalid"), {**DATA, "career":"미기재"},
+                    {**DATA, "experienced_min_years":True}):
+            with self.assertRaises(PostingParseError):
+                parse_posting(RAW, FakeClient(NAMES, job, job))
+
+
     def test_직무마다_따로_물어_모두_돌려준다(self):
         client = FakeClient(NAMES, DATA, MARKETING)
         self.assertEqual(parse_posting(RAW, client)["jobs"], SAMPLE["jobs"])

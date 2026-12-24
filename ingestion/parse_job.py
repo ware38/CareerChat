@@ -1,14 +1,13 @@
 """A의 단일 포지션 JSON을 B의 파서로 분석해 검수용 JSON을 만든다."""
 import argparse
 import json
-import os
 import re
 from pathlib import Path
 
 from openai import APIError
 
 from agent.parser import parse_posting
-from rag.models import client as open_client, setting
+from rag.models import client as open_client
 from ingestion.jobkorea import to_posting
 
 
@@ -54,7 +53,6 @@ def main():
     dest = Path("data/processed") / args.draft.name
     if dest.exists():
         parser.error(f"이미 분석한 파일입니다. 재호출 전 기존 결과를 확인하세요. {dest}")
-    os.environ["LLM_MODEL"] = setting("LLM_MODEL", "gpt-4o-mini")
     with open_client() as client:
         result = analyze(draft, client)
     dest.parent.mkdir(parents=True, exist_ok=True)
