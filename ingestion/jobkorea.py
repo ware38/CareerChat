@@ -251,6 +251,9 @@ def prepare(page, row=None, now=None):
     if selected not in page["positions"]:
         raise ValueError("선택한 포지션 ID가 없습니다.")
     pos = page["positions"][selected]
+    if re.fullmatch(r"(?:홈페이지|온라인|이메일|즉시|자사양식)지원(?:하기)?",
+                    re.sub(r"\s+", "", pos.get("positionTitle") or "")):
+        raise ValueError("지원 방식이 직무명으로 표시됨. 상세 모집분야 확인 필요")
     if pos.get("section"):
         return _draft(page,pos["positionTitle"],pos["place"],pos["section"],now)
     if page.get("single_text") and page["count"] == 1:

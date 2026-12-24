@@ -1,4 +1,4 @@
-"""검수한 백엔드 9개 포지션의 캐시를 검증하고 --save 시 한 번에 저장한다."""
+"""검수 목록과 임베딩 캐시를 대조하고 --save 시 한 번에 저장한다."""
 import argparse
 import json
 import math
@@ -18,8 +18,12 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def batch(model):
-    manifest = read(Path("data/private/backend_review.json"))
+def batch(model, collection="backend"):
+    if not collection.isidentifier():
+        raise ValueError("잘못된 검수 목록 이름")
+    manifest = read(Path("data/private") / f"{collection}_review.json")
+    folder = "p03" if collection == "backend" else collection
+    query_text = manifest.get("query", "백엔드 개발 Kubernetes")
     items = {}
     for entry in manifest["positions"]:
         name = entry["file"]
@@ -30,14 +34,16 @@ def batch(model):
         key = data["source_site"], data["source_posting_id"], job["source_position_id"]
         if key in items or key[2] != data["selected_source_position_id"]:
             raise ValueError("포지션 ID 확인 필요")
-        cache = Path("data/private/p03") / name
+        cache = Path("data/private") / folder / name
         if not cache.is_file():
             raise ValueError(f"임베딩 캐시 누락 {name}")
-        vectors, query = bundle(data, "백엔드 개발 Kubernetes", model, cache)
+        vectors, query = bundle(data, query_text, model, cache)
         if set(vectors) != {r["evidence"] for r in job["requirements"]}:
             raise ValueError("근거와 벡터 불일치")
         items[key] = data, vectors, query
-    if len(items) != 9 or sum(len(v) for _, v, _ in items.values()) != 126:
+    counts = (len(items), sum(len(v) for _, v, _ in items.values()))
+    expected = (9, 126) if collection == "backend" else (manifest["count"], manifest["vectors"])
+    if not items or counts != expected:
         raise ValueError("검수 규모 불일치")
     return items
 
@@ -55,7 +61,8 @@ def publish(db, items, model, verify_only=False):
         job, = data["jobs"]
         actual, = _rows(db, job_id=jid)
         for field in ("role", "location", "employment_type", "experienced_min_years", "experienced_max_years", "career"):
-            if actual[field] != job[field]:
+            expected = "신입·경력" if field == "career" and job[field] == "무관" else job[field]
+            if actual[field] != expected:
                 raise ValueError(f"포지션 불일치 {jid} {field}")
         def normalized(reqs):
             return sorted((r["kind"], r["name"], r["applies_to"], r["evidence"],
@@ -72,9 +79,10 @@ def publish(db, items, model, verify_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true")
+    parser.add_argument("--collection", default="backend")
     args = parser.parse_args()
     model = model_name()
-    items = batch(model)
+    items = batch(model, args.collection)
     if not args.save:
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
@@ -92,7 +100,8 @@ def main():
     with connect() as db:
         db.execute("SET TRANSACTION READ ONLY")
         publish(db, items, model, verify_only=True)
-    print("P0-3 저장 및 재조회 완료 | 9개 포지션 | 126개 벡터")
+    print(args.collection, "저장 및 재조회 완료 |", len(items), "개 포지션 |",
+          sum(len(v) for _, v, _ in items.values()), "개 벡터")
 
 
 if __name__ == "__main__":

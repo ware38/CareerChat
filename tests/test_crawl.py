@@ -15,6 +15,12 @@ URL = ROOT + "/Recruit/GI_Read/"
 
 
 class CrawlTest(unittest.TestCase):
+    def test_application_button_is_not_a_role(self):
+        page = dict(selected="a", positions={"a": {"positionTitle": "홈페이지 지원"}},
+                    count=1, single_text="영업 및 개발 모집")
+        with self.assertRaisesRegex(ValueError, "지원 방식"):
+            prepare(page)
+
     def test_adjacent_utf8_frames(self):
         html = "<p>개발 요건</p>"
         stream = '1:{"htmlContent":"$ab"}\n2:T3,한ab:T%x,%s' % (len(html.encode()),html)
