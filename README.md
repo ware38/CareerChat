@@ -2,6 +2,23 @@
 
 CareerChat은 사용자에게 맞는 채용공고를 추천하고, 지원 조건을 공고 원문과 대조한 뒤, 부족한 역량을 보완할 취업 준비 계획을 제안합니다.
 
+## 여러 검색어로 공고 수집 및 검수
+
+저장소 루트에서 실행한다. 새 작업에는 사용하지 않은 폴더명과 배치명을 정한다. 아래 예시는 각 검색어의 첫 페이지를 교차로 합치고 공고 번호가 겹치면 한 번만 수집한다.
+
+```sh
+python -m ingestion.crawl --keyword DBA --keyword "개발 인턴" --out data/raw/it02 --limit 10
+python -m ingestion.pipeline data/raw/it02 --collection it02
+python -m ingestion.pipeline data/raw/it02 --collection it02 --run --limit 5
+python -m ingestion.publish_backend --collection it02
+```
+
+- 두 번째 명령은 API 비용 없이 대기열을 점검한다. 세 번째는 새 포지션 최대 5개를 LLM으로 분석하고 검수 통과분을 임베딩한다. 이미 분석한 결과와 임베딩은 재사용한다. 네 번째는 임시 DB에서만 검증한다.
+- `data/private/it02/report.json`에서 미처리 공고(pending), 분석 대기(waiting), 확인 필요(review), 적재 준비(ready)를 확인한다. 수집 실패는 공고 단위, 파싱 이후는 포지션 단위로 집계한다. 마감과 접수 상태 미확인은 제외한다.
+- 분석 결과는 `data/private/it02/`에 있다. 담당자가 원문을 대조한 수정본만 같은 이름으로 하위 `approved/` 폴더에 저장한다. 직접 승인하면 구역 검사와 경력 문구 검토를 생략하므로 특히 누락과 전형 구분을 확인한다. 원문과 포지션 식별자, 근거, 키워드는 다시 검사한다. 파서 오류는 해당 파일의 `.error` 기록을 확인하고 재시도가 필요할 때만 기록을 삭제한다.
+- 이어서 수집할 때는 `python -m ingestion.crawl --resume --out data/raw/it02 --limit 10`을 실행한다. 이후 같은 배치로 분석과 검증을 다시 실행한다. 기존 검수본은 덮어쓰지 않는다.
+- 임시 검증 뒤 실제 Supabase 저장은 `python -m ingestion.publish_backend --collection it02 --save`로 진행한다. 기존 포지션은 검증만 하며 불일치하면 트랜잭션을 취소한다. 수집 자료와 캐시는 Git 및 Docker 이미지에 포함되지 않으므로 수집한 PC에서 실행한다.
+
 ## 첫 실행
 
 ### Docker로 챗봇 실행하기

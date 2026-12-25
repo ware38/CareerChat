@@ -4,6 +4,7 @@ import json
 from subprocess import TimeoutExpired
 from http.client import HTTPException
 from pathlib import Path
+from itertools import zip_longest
 from urllib.error import HTTPError
 from urllib.parse import urljoin
 
@@ -38,6 +39,11 @@ def queue(urls):
     if not items:
         raise ValueError("잡코리아 공고 링크를 찾지 못했습니다. 검색 결과와 페이지 구조를 확인하세요.")
     return list(items.values())
+
+
+def search_queue(client, keywords):
+    groups = [list(links(client.search(k))) for k in dict.fromkeys(keywords)]
+    return queue(url for row in zip_longest(*groups) for url in row if url)
 
 
 def checkpoint(path, items):
@@ -98,7 +104,7 @@ def process(client, folder, items, limit, retry=False, ocr=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--keyword",help="잡코리아 검색어")
+    source.add_argument("--keyword",action="append",help="검색어마다 --keyword 반복, 검색 결과 교차 수집")
     source.add_argument("--urls",type=Path,help="UTF-8 파일, 한 줄에 공고 URL 하나")
     source.add_argument("--html",type=Path,help="저장한 검색 결과 HTML")
     source.add_argument("--resume",action="store_true",help="미처리 공고 이어받기")
@@ -121,9 +127,10 @@ def main():
             parser.error("기존 목록이 있습니다. --resume, --retry 또는 새 --out 폴더를 사용하세요.")
         elif args.urls:
             items=queue(args.urls.read_text(encoding="utf-8-sig").splitlines())
+        elif args.html:
+            items=queue(links(args.html.read_text(encoding="utf-8-sig")))
         else:
-            html=args.html.read_text(encoding="utf-8-sig") if args.html else client.search(args.keyword)
-            items=queue(links(html))
+            items=search_queue(client,args.keyword)
         process(client,args.out,items,args.limit,args.retry,args.ocr)
     except (OSError,ValueError,HTTPException,KeyError,TypeError) as exc:
         parser.error(str(exc)[:150])

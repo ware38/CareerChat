@@ -3,15 +3,27 @@ import argparse
 import json
 import math
 import sqlite3
+from datetime import date, datetime
 from pathlib import Path
 
 import psycopg
 
 from database.connection import connect, init_demo, run
 from ingestion.index_job import bundle
+from ingestion.jobkorea import KST
 from ingestion.load import save_posting
 from rag.jobs import _rows
 from rag.vectors import model_name
+
+
+def active_issue(data):
+    today = datetime.now(KST).date()
+    if data.get("is_closed") is True or (data.get("deadline") and date.fromisoformat(data["deadline"]) < today):
+        return "closed"
+    if data.get("application_start") and date.fromisoformat(data["application_start"]) > today:
+        return "future"
+    if data.get("is_closed") is not False:
+        return "unknown"
 
 
 def read(path):
@@ -83,6 +95,9 @@ def main():
     args = parser.parse_args()
     model = model_name()
     items = batch(model, args.collection)
+    if args.save:
+        if any(active_issue(data) for data, _, _ in items.values()):
+            raise SystemExit("마감 또는 접수 상태 미확인 공고 포함. 검수 목록을 다시 생성하세요.")
     if not args.save:
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
