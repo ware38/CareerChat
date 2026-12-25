@@ -15,6 +15,29 @@ URL = ROOT + "/Recruit/GI_Read/"
 
 
 class CrawlTest(unittest.TestCase):
+    def test_ocr_cuts_in_whitespace(self):
+        from PIL import Image, ImageDraw
+        from ingestion.win_ocr import tiles
+        src = Image.new("RGBA", (300, 1900), (0, 0, 0, 0))
+        ImageDraw.Draw(src).rectangle((10, 1480, 250, 1510), fill="black")
+        parts = list(tiles(src))
+        self.assertLess(parts[0].height, 2960)
+        self.assertEqual(sum(im.height for im in parts), 3800)
+        self.assertEqual(parts[0].getpixel((0, 0)), (255, 255, 255))
+
+    def test_partial_ocr_does_not_publish(self):
+        from ingestion.publish_backend import read
+        s = Supplement(Mock())
+        page = dict(rows=[], count=1, image_urls=["first", "second"], number="123")
+        text = "자격요건\n" + "기술 경험\n"*25 + "우대사항\nSQL 경험"
+        with TemporaryDirectory() as tmp, patch.object(s, "image", side_effect=[text,ValueError("형식")]):
+            with self.assertRaisesRegex(ValueError, "대조"):
+                s.enrich(page, Path(tmp), True)
+            review = read(Path(tmp) / "123.ocr.json")
+            self.assertFalse(review["images"][1]["extracted"])
+            self.assertEqual(review["sections"][1]["kind"], "preferred")
+            self.assertNotIn("single_text", page)
+
     def test_application_button_is_not_a_role(self):
         page = dict(selected="a", positions={"a": {"positionTitle": "홈페이지 지원"}},
                     count=1, single_text="영업 및 개발 모집")

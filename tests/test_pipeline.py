@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from ingestion.crawl import checkpoint, search_queue
 from ingestion.pipeline import audit, pipeline
+from ingestion.sections import career_issue, merge_duplicates, restore_preferred, sections
 from ingestion.publish_backend import active_issue
 
 
@@ -26,6 +27,47 @@ def sample():
 
 
 class PipelineTest(unittest.TestCase):
+    def test_bilingual_and_informal(self):
+        for required, preferred in [("이런 분과 함께하고 싶어요", "이런 분이라면 더욱 환영해요"),
+                                    ("REQUIREMENTS · 지원 자격", "PREFERRED · 우대 사항"),
+                                    ("필수 역량", "우대 역량")]:
+            result = list(sections(f"{required}\nGit\n{preferred}\nJava\n전형 절차\n면접"))
+            self.assertEqual([(k, s.strip()) for k, _, s in result],
+                             [("required", "Git"), ("preferred", "Java")])
+        self.assertFalse(list(sections("자격요건 및 우대사항\n여러 직무")))
+
+    def test_inline(self):
+        for text in ["자격요건 ㆍ Git 우대사항 ㆍ SQL", "[자격요건] Git [우대사항] SQL"]:
+            self.assertEqual([k for k, _, _ in sections(text)], ["required", "preferred"])
+
+    def test_restoration_retains_explicit_evidence(self):
+        draft, data = sample()
+        data["jobs"][0]["requirements"].pop()
+        fixed = restore_preferred(data)
+        self.assertFalse(audit(draft, fixed))
+        self.assertEqual(fixed["jobs"][0]["requirements"][-1]["keywords"], ["Java"])
+        for obj in (draft, data):
+            obj["raw_text"] = obj["raw_text"].replace("Java 경험", "경력직 Java 경험")
+        self.assertTrue(audit(draft, restore_preferred(data)))
+
+    def test_merge_preserves_categories(self):
+        _, data = sample()
+        reqs = data["jobs"][0]["requirements"]
+        reqs.extend([dict(reqs[0], keywords=["활용"]), dict(reqs[0], kind="preferred")])
+        merged = merge_duplicates(data)["jobs"][0]["requirements"]
+        self.assertEqual(len(merged), 4)
+        self.assertEqual(merged[0]["keywords"], ["Git", "활용"])
+
+    def test_precise_years_only(self):
+        _, data = sample()
+        job = data["jobs"][0]
+        job.update(career="경력", experienced_min_years=3)
+        job["requirements"][0]["evidence"] = "DB 운영 경력 3년 이상"
+        self.assertFalse(career_issue("2026년 DB 운영 경력 3년 이상", job))
+        self.assertTrue(career_issue("총 5년 이상 DB 운영 경력 3년 이상", job))
+        job["experienced_min_years"] = 2
+        self.assertTrue(career_issue("DB 운영 경력 3년 이상", job))
+
     def test_interleave(self):
         api = Mock()
         api.search.side_effect = ["".join(f'<a href="/Recruit/GI_Read/{n}">job</a>' for n in seq)

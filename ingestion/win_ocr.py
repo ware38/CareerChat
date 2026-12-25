@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-from PIL import Image
+from PIL import Image, ImageOps
 
 _COMMAND = r"""
 $ErrorActionPreference = 'Stop'
@@ -36,14 +36,42 @@ foreach ($path in Get-ChildItem -LiteralPath $env:CAREER_OCR_TEMP -Filter '*.png
 """
 
 
+def white_background(image):
+    part = image.convert("RGBA")
+    tile = Image.new("RGB", part.size, "white")
+    tile.paste(part, mask=part.getchannel("A"))
+    return tile
+
+
+def tiles(image):
+    """가능하면 글자 획을 피해서 자르고, 작은 이미지는 확대한다."""
+    w, h = image.size
+    if w*h > 30000000 or w > 4000 or h > 24000:
+        raise ValueError("OCR 이미지 크기 초과")
+    scale = min(2, max(1, 1500 / w))
+    height = int(3000 / scale)
+    y = 0
+    while y < h:
+        end = min(h, y + height)
+        if end < h:
+            band = white_background(image.crop((0, end-160, w, end))).convert("L")
+            # 같은 색의 수평 여백을 우선한다. 여백이 없으면 대비가 가장 작은 행을 고른다.
+            def contrast(i):
+                low, high = band.crop((0, i-2, w, i+2)).getextrema()
+                return high-low
+            end -= 160 - min(range(158, 1, -1), key=contrast)
+        tile = white_background(image.crop((0, y, w, end)))
+        if scale > 1:
+            tile = tile.resize((round(w*scale), round(tile.height*scale)), Image.Resampling.LANCZOS)
+        yield ImageOps.autocontrast(tile.convert("L")).convert("RGB")
+        y = end
+
+
 def recognize(data):
     with TemporaryDirectory() as tmp:
         with Image.open(data) as image:
-            w,h = image.size
-            if w*h > 30000000 or w > 4000 or h > 24000:
-                raise ValueError("OCR 이미지 크기 초과")
-            for i,y in enumerate(range(0,h,3000)):
-                image.crop((0,y,w,min(y+3000,h))).convert("RGB").save(Path(tmp)/f"{i:03}.png")
+            for i, tile in enumerate(tiles(image)):
+                tile.save(Path(tmp)/f"{i:03}.png")
         result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",_COMMAND],
                                 env={**os.environ,"CAREER_OCR_TEMP":tmp},capture_output=True,
                                 timeout=90,encoding="utf-8-sig",errors="replace")

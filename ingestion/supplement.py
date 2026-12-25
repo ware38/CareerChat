@@ -1,5 +1,6 @@
 """외부 본문은 허용한 공개 경로에만 요청한다. OCR은 검수용으로 격리한다."""
 from io import BytesIO
+import json
 import re
 from time import monotonic, sleep
 from urllib.error import HTTPError
@@ -9,6 +10,7 @@ from urllib.robotparser import RobotFileParser
 from bs4 import BeautifulSoup
 
 from ingestion.jobkorea import AGENT
+from ingestion.sections import sections
 
 KAKAO = "https://career.kakaostyle.com"
 IMAGE = "https://imgraph.jobkorea.co.kr"
@@ -72,12 +74,15 @@ class Supplement:
         return recognize(BytesIO(data))
 
     def enrich(self, page, folder, ocr):
-        if page["rows"] or page.get("legacy_text"):
+        if page["rows"] or (page.get("legacy_text") and (not page.get("image_urls")
+                or any(kind == "required" for kind, _, _ in sections(page["legacy_text"])))):
             return
         text = page.get("description","")
         if page["count"]==1 and "채용 홈페이지에서 직접" in text:
             self.company(page)
-        elif page["count"]==1 and len(text)>200 and re.search(r"자격\s*요건|지원\s*자격|필수\s*요건",text):
+        elif page["count"]==1 and len(text)>200 and (
+                re.search(r"자격\s*요건|지원\s*자격|필수\s*요건",text)
+                or any(k == "required" for k, _, _ in sections(text))):
             page["single_text"] = text
         elif page.get("image_urls"):
             urls = list(dict.fromkeys(page["image_urls"]))
@@ -87,9 +92,27 @@ class Supplement:
                 raise ValueError("이미지 6장 초과. 직접 확인 필요")
             path = folder/(page["number"]+".ocr.txt")
             if not path.exists():
-                output = "\n\n".join(self.image(u) for u in urls)
+                parts, errors = [], []
+                for url in urls:
+                    try:
+                        parts.append(self.image(url))
+                        errors.append(None)
+                    except ValueError as exc:
+                        parts.append("")
+                        errors.append(str(exc)[:100])
+                        if len(urls) == 1:
+                            raise
+                output = "\n\n".join(parts)
                 if len(output.strip())<100:
                     raise ValueError("OCR 본문 부족")
+                review = dict(number=page["number"], company=page.get("company"),
+                              title=page.get("title"), images=[
+                                  dict(url=u, characters=len(t), extracted=bool(t.strip()), reason=e)
+                                  for u, t, e in zip(urls, parts, errors, strict=True)],
+                              sections=[dict(kind=k, heading=h, text=t.strip())
+                                        for k,h,t in sections(output)])
+                path.with_suffix(".json").write_text(
+                    json.dumps(review, ensure_ascii=False, indent=2), encoding="utf8")
                 with path.open("x",encoding="utf8") as file:
                     file.write(output)
             raise ValueError("OCR 원문 대조 필요 · "+path.name)

@@ -12,15 +12,9 @@ from ingestion.crawl import checkpoint
 from ingestion.index_job import bundle
 from ingestion.parse_job import analyze
 from ingestion.publish_backend import active_issue, read
+from ingestion.sections import career_issue, sections, merge_duplicates, restore_preferred
 from rag.vectors import client, model_name
 from schemas.posting_extraction import Job
-
-HEADER = re.compile(
-    r"(?m)^[ \t]*[■▶◆●※#\[\s]*(?P<name>(?:공통\s*)?(?:지원\s*자격|(?:자격|필수|필요|지원)\s*(?:요건|조건)|필수\s*사항)"
-    r"|우대\s*(?:요건|조건|사항|자격)|(?:담당|주요)\s*업무|복리\s*후생|근무\s*(?:조건|환경)|"
-    r"전형\s*(?:절차|과정|방법)|지원\s*(?:및\s*채용\s*절차|방법)|제출\s*서류|유의\s*사항|기타\s*사항)"
-    r"[ \t\]:：]*$"
-)
 
 
 def compact(text):
@@ -33,7 +27,11 @@ def audit(draft, data, *, approved=False):
     Job.model_validate({k: job[k] for k in Job.model_fields})
     if any(data.get(k) != v for k, v in draft.items() if k != "position"):
         return ["수집 원문 또는 공고 정보 변경"]
-    if any(job.get(k) != v for k, v in draft["position"].items() if v is not None):
+    expected = draft["position"].copy()
+    if (approved and expected["employment_type"] == "인턴" and
+            re.search(r"채용\s*연계형\s*인턴", raw) and job["employment_type"] == "채용연계형 인턴"):
+        expected["employment_type"] = "채용연계형 인턴"
+    if any(job.get(k) != v for k, v in expected.items() if v is not None):
         return ["포지션 정보 변경"]
     issues = []
     if not all((data["company"], job["role"], job["location"], job["career"], draft["position"]["employment_type"])):
@@ -54,25 +52,26 @@ def audit(draft, data, *, approved=False):
         issues.append("경력 범위 오류")
     if approved:
         return issues
+    if "상세내용을 입력하세요" in raw:
+        issues.append("미작성 공고 양식")
+    if any("우대" in line and re.search(r"법령|법률|보훈|장애인", line)
+           and not any(r["kind"] == "preferred" and r["evidence"] in line for r in reqs)
+           for line in raw.splitlines()):
+        issues.append("별도 우대 문구 확인")
+    if re.search(r"신입\s*(?:·|/|및)\s*경력|경력\s*(?:·|/|및)\s*신입", raw) and job["career"] != "신입·경력":
+        issues.append("신입·경력 구분 불일치")
+    if re.search(r"채용\s*연계형\s*인턴", raw) and job["employment_type"] != "채용연계형 인턴":
+        issues.append("인턴 전환 조건 확인")
     if re.search("우대|선호", raw) and not any(r["kind"] == "preferred" for r in reqs):
         issues.append("우대 조건 누락 의심")
-    headers = list(HEADER.finditer(raw))
     covered = set()
-    sections = set()
-    for i, h in enumerate(headers):
-        name = compact(h["name"])
-        if name.startswith("우대"):
-            kind = "preferred"
-        elif name.endswith(("요건", "조건", "자격", "필수사항")) and not name.startswith("근무"):
-            kind = "required"
-        else:
-            continue
-        sections.add(kind)
-        end = headers[i+1].start() if i+1 < len(headers) else len(raw)
-        body = compact(raw[h.end():end])
+    kinds = set()
+    for kind, name, text in sections(raw):
+        kinds.add(kind)
+        body = compact(re.sub(r"\n\d{2}\s*$", "", text))
         remaining = body
         for r in reqs:
-            if r["kind"] == kind:
+            if r["kind"] == kind and r["evidence"] in text and r["evidence"] not in covered:
                 part = compact(r["evidence"])
                 if part and part in remaining:
                     covered.add(r["evidence"])
@@ -81,14 +80,14 @@ def audit(draft, data, *, approved=False):
             issues.append(f"{name} 미확인 문구 {remaining[:75]}")
     if set(evidence) - covered:
         issues.append("구역 밖의 근거 또는 잘못된 분류")
-    if "required" not in sections or ("우대" in raw and "preferred" not in sections):
+    if "required" not in kinds or ("우대" in raw and "preferred" not in kinds):
         issues.append("조건 구역 경계 불명확")
-    if re.search(r"\d+\s*년|신입\s*[/·]\s*경력", raw):
+    if career_issue(raw, job) or re.search(r"신입\s*[/·]\s*경력", raw):
         issues.append("경력 범위 또는 전형별 조건 확인")
     return issues
 
 
-def pipeline(folder, collection, limit, run):
+def pipeline(folder, collection, limit, run, roles=()):
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", collection) or collection in {"backend","entry","demo","p03"}:
         raise ValueError("새 영문 소문자 배치명을 지정하세요.")
     cache = Path("data/private") / collection
@@ -132,6 +131,9 @@ def pipeline(folder, collection, limit, run):
                     row["status"] = "duplicate"
                     continue
                 seen.add(key)
+                if roles and not any(word.casefold() in raw["position"]["role"].casefold() for word in roles):
+                    row["status"] = "off_topic"
+                    continue
                 issue = active_issue(raw)
                 if issue:
                     row["status"] = issue
@@ -159,9 +161,21 @@ def pipeline(folder, collection, limit, run):
                     checkpoint(parsed, result)
                 data = read(parsed)
                 row["manual"] = parsed == approved
+                if not row["manual"] and not dest.exists():
+                    original = len(data["jobs"][0]["requirements"])
+                    data = merge_duplicates(data)
+                    merged = len(data["jobs"][0]["requirements"])
+                    data = restore_preferred(data)
+                    row["merged"] = original - merged
+                    row["restored"] = len(data["jobs"][0]["requirements"]) - merged
+                elif not row["manual"]:
+                    data = read(dest)
                 issues = audit(raw, data, approved=row["manual"])
                 if issues:
                     row["issues"] = issues
+                    if run and not row["manual"]:
+                        (cache / "suggested").mkdir(exist_ok=True)
+                        checkpoint(cache / "suggested" / name, data)
                     continue
                 if not run:
                     row["status"] = "eligible"
@@ -196,7 +210,8 @@ if __name__ == "__main__":
     parser.add_argument("--collection", required=True)
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--role", action="append", default=[], help="직무명에 포함할 단어. 여러 번 지정하면 하나 이상 일치")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit은 1 이상")
-    pipeline(args.folder, args.collection, args.limit, args.run)
+    pipeline(args.folder, args.collection, args.limit, args.run, args.role)
