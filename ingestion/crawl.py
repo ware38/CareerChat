@@ -46,6 +46,15 @@ def search_queue(client, keywords):
     return queue(url for row in zip_longest(*groups) for url in row if url)
 
 
+def exclude_previous(items, folders):
+    # 미처리·통신 실패 공고는 다른 배치에서 다시 시도할 수 있다.
+    seen = set()
+    for folder in folders:
+        previous = json.loads((folder / "queue.json").read_text(encoding="utf-8-sig"))
+        seen.update(item["number"] for item in previous if item["status"] in ("done", "review"))
+    return [item for item in items if item["number"] not in seen]
+
+
 def checkpoint(path, items):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf8")
@@ -110,9 +119,13 @@ def main():
     source.add_argument("--resume",action="store_true",help="미처리 공고 이어받기")
     source.add_argument("--retry",action="store_true",help="실패 및 검토 대상만 재수집")
     parser.add_argument("--limit",type=int,default=5)
+    parser.add_argument("--exclude", action="append", type=Path, default=[],
+                        help="이미 처리한 공고를 제외할 이전 수집 폴더. 여러 번 지정 가능")
     parser.add_argument("--ocr",action="store_true",help="Windows 한국어 OCR 검수용 원문 추출")
     parser.add_argument("--out",type=Path,default=Path("data/raw/crawl"))
     args=parser.parse_args()
+    if args.exclude and (args.resume or args.retry):
+        parser.error("--exclude는 새 목록을 만들 때만 사용할 수 있습니다.")
     if args.limit < 1:
         parser.error("--limit은 1 이상이어야 합니다.")
     path=args.out/"queue.json"
@@ -131,6 +144,11 @@ def main():
             items=queue(links(args.html.read_text(encoding="utf-8-sig")))
         else:
             items=search_queue(client,args.keyword)
+        if args.exclude:
+            items = exclude_previous(items, args.exclude)
+            if not items:
+                print("중복 제외 후 새 공고가 없습니다.")
+                return
         process(client,args.out,items,args.limit,args.retry,args.ocr)
     except (OSError,ValueError,HTTPException,KeyError,TypeError) as exc:
         parser.error(str(exc)[:150])

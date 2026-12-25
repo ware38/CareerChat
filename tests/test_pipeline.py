@@ -4,10 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from ingestion.crawl import checkpoint, search_queue
+from ingestion.crawl import checkpoint, search_queue, exclude_previous
 from ingestion.pipeline import audit, pipeline
 from ingestion.sections import career_issue, merge_duplicates, restore_preferred, sections
-from ingestion.publish_backend import active_issue
+from ingestion.publish_backend import active_issue, batches
 
 
 def sample():
@@ -27,6 +27,23 @@ def sample():
 
 
 class PipelineTest(unittest.TestCase):
+    def test_exclude_across_queues(self):
+        with TemporaryDirectory() as tmp:
+            folders = [Path(tmp) / name for name in ("one", "two")]
+            for folder, items in zip(folders, [[("1", "done"), ("2", "pending")],
+                                                [("3", "review"), ("4", "failed")]]):
+                folder.mkdir()
+                checkpoint(folder / "queue.json", [dict(number=n, status=s) for n, s in items])
+            rows = [dict(number=n) for n in "12345"]
+            self.assertEqual([r["number"] for r in exclude_previous(rows, folders)], list("245"))
+
+    @patch("ingestion.publish_backend.batch")
+    def test_batch_overlap(self, batch):
+        batch.side_effect = [{"a": 1}, {"b": 2}, {"a": 1}, {"a": 3}]
+        self.assertEqual(batches("m", ["one", "one", "two"]), {"a": 1, "b": 2})
+        with self.assertRaisesRegex(ValueError, "포지션 중복"):
+            batches("m", ["one", "two"])
+
     def test_bilingual_and_informal(self):
         for required, preferred in [("이런 분과 함께하고 싶어요", "이런 분이라면 더욱 환영해요"),
                                     ("REQUIREMENTS · 지원 자격", "PREFERRED · 우대 사항"),

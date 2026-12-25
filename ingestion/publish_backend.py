@@ -88,13 +88,24 @@ def publish(db, items, model, verify_only=False):
         print(jid, job["role"], len(scores), round(max(scores), 3), flush=True)
 
 
+def batches(model, names):
+    items = {}
+    for name in dict.fromkeys(names):
+        current = batch(model, name)
+        if items.keys() & current.keys():
+            raise ValueError(f"배치 간 포지션 중복 확인 필요: {name}")
+        items.update(current)
+    return items
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true")
-    parser.add_argument("--collection", default="backend")
+    parser.add_argument("--collection", action="append", help="여러 배치를 함께 검증할 때 반복 지정")
     args = parser.parse_args()
     model = model_name()
-    items = batch(model, args.collection)
+    names = list(dict.fromkeys(args.collection or ["backend"]))
+    items = batches(model, names)
     if args.save:
         if any(active_issue(data) for data, _, _ in items.values()):
             raise SystemExit("마감 또는 접수 상태 미확인 공고 포함. 검수 목록을 다시 생성하세요.")
@@ -115,7 +126,7 @@ def main():
     with connect() as db:
         db.execute("SET TRANSACTION READ ONLY")
         publish(db, items, model, verify_only=True)
-    print(args.collection, "저장 및 재조회 완료 |", len(items), "개 포지션 |",
+    print(", ".join(names), "저장 및 재조회 완료 |", len(items), "개 포지션 |",
           sum(len(v) for _, v, _ in items.values()), "개 벡터")
 
 
