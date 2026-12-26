@@ -72,9 +72,13 @@ def response(reply):
                 title = f'<a target="_blank" rel="noopener noreferrer" href="{escape(link)}">{title} ↗</a>'
             if not reply["detail"]:
                 label = {"required":"관련 직무 · 필수 · ", "preferred":"관련 직무 · 우대 · "}.get(item.get("related_kind"), "")
+                overlap = "　".join(f'{name} 키워드 일치 · {escape(", ".join(item[key]))}'
+                                   for name, key in (("필수", "matched_required"), ("우대", "matched_preferred"))
+                                   if item.get(key))
+                reason = f"<small>{overlap}</small><br>" if overlap else ""
                 st.markdown(f'<div class="ref"><b>{i}.</b>{title}　<small>{escape(item["company"])} · '
                             f'{escape(item["employment"] or "고용형태 미기재")}</small><br>'
-                            f'{label}{escape(item["evidence"])}</div>',unsafe_allow_html=True)
+                            f'{reason}{label}{escape(item["evidence"])}</div>',unsafe_allow_html=True)
             else:
                 links.append(title)
         if links:

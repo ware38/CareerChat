@@ -49,9 +49,15 @@ def explicit(text):
         r"(\d+)\s*번(?:째)?|(첫|한|두|세|네|다섯|여섯|일곱)\s*번째", text)]
     if ids:
         data["numbers"] = list(dict.fromkeys(ids))
+    priority = re.search(r"(보유\s*역량|기술\s*스택|기술|스킬|역량|직무|근무지|지역)(?:을|를|이|가)?\s*(?:최우선|우선|위주|중심|중시)", text)
+    if priority:
+        name = priority[1]
+        data["priority"] = "근무지" if name in ("지역","근무지") else "직무" if name == "직무" else "보유 역량"
     for area in AREAS:
         if area in text:
-            data.update(region=area, prefer=bool(re.search(r"우선|선호|가능하면|가급적",text)))
+            soft = re.search(rf"{area}(?:에서|을|를|이|가|쪽)?\s*(?:최우선|우선|선호)|(?:가능하면|가급적|우선)\s*{area}", text)
+            only = re.search(rf"{area}(?:에서)?만", text)
+            data.update(region=area, prefer=bool(soft and not only and area != "전국"))
             break
     years = re.search(r"(?:경력\s*(\d+)\s*년|(\d+)\s*년\s*(?:차|경력))", text)
     if years:
@@ -71,7 +77,7 @@ def offline_plan(text):
     info = explicit(text)
     info["intent"] = ("compare" if "비교" in text else "detail" if "numbers" in info or
                       re.search("필수|우대|자격|필요|보완|조건은",text) else "search")
-    if re.search("다시 추천|전체 공고|전체 포지션",text):
+    if re.search("다시 추천|전체 공고|전체 포지션",text) or ("priority" in info and "numbers" not in info):
         info["intent"] = "search"
     for term in ("클라우드 SE","필드 엔지니어","기술 컨설팅","상주 엔지니어","기술영업","백엔드","프론트엔드","DBA","데이터 분석"):
         if term.lower() in text.lower():
@@ -216,6 +222,13 @@ class Conversation:
             plan = {**offline_plan(text), "intent":"search"}
         plan = {**plan, **given}
         f = self.filters
+        if not numbers and "priority" in given:
+            f["priority"] = given["priority"]
+            plan["intent"] = "search"
+        elif given.get("prefer"):
+            f["priority"] = "근무지"
+        elif "region" in given and f.get("priority") == "근무지":
+            f.pop("priority")
         if not numbers and plan.get("intent") == "search":
             if plan.get("role") and role_key(plan["role"]) != role_key(f.get("role", "")):
                 self.exact_role = False
@@ -259,7 +272,7 @@ class Conversation:
         prefs.update(self.profile)
         hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
                          employment=f.get("employment","전체"),top_k=len(rows),
-                         priority="근무지" if f.get("prefer") else "직무")
+                         priority=f.get("priority", "근무지" if f.get("prefer") else "직무"))
         if role and role != "전체" and not targets:
             exact = [r for r in hits if role_key(role) in role_key(r["role"])]
             if not exact and not detail and not self.exact_role:
@@ -325,7 +338,7 @@ class Conversation:
                     else:
                         force = re.search("공고|포지션|채용|추천|지원|우대|필수|구직|찾아|뽑는|정규직|계약직|인턴",text)
                         first = api.chat.completions.create(model=model,messages=messages,tools=[TOOL],
-                                tool_choice="required" if force else "auto",parallel_tool_calls=False,store=False).choices[0].message
+                                tool_choice="required" if force or "priority" in direct else "auto",parallel_tool_calls=False,store=False).choices[0].message
                         if not first.tool_calls and first.content:
                             self.history.extend([{"role":"user","content":text},{"role":"assistant","content":first.content}])
                             return dict(answer=first.content,sources=[],detail=False,mode="OpenAI · 진로 상담")
@@ -343,7 +356,7 @@ class Conversation:
                         records = []
                         for r in (hits if detail else hits[:1]):
                             records.append({k:r[k] for k in ("company","role","location",
-                                          "employment_type","career","matched")} |
+                                          "employment_type","career","matched","matched_required","matched_preferred")} |
                                           {"conditions":[[q["kind"],q["applies_to"],q["evidence"]] for q in r["requirements"]]})
                         tool_call = call.model_dump(exclude_none=True) if call else {
                             "id":"call_search","type":"function","function":{
@@ -364,6 +377,7 @@ class Conversation:
         answer = answer or evidence_answer(text,hits,detail,self.skills) or fallback_answer(text,hits,detail)
         sources = [dict(id=r["posting_job_id"],title=title(r),company=r["company"],url=r["source_url"],
                         evidence=r["best"]["evidence"],
+                        matched_required=r["matched_required"], matched_preferred=r["matched_preferred"],
                         **({"related_kind":r["best"]["kind"]} if r.get("related") else {}),
                         employment=r["employment_type"]) for r in hits]
         note = "\n".join(f"{i}. {s['title']}" for i,s in enumerate(sources,1)) if not detail else ""

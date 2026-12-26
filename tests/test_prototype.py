@@ -8,6 +8,38 @@ from ingestion.prototype import DB
 
 
 class RankingTest(unittest.TestCase):
+    def test_distinct_skills_and_required_weight(self):
+        profile = dict(skills=["SQL", "sql"], certificates=["SQLD"], career="신입")
+        def req(kind, *tags):
+            return dict(kind=kind, keywords=list(tags), evidence=kind)
+        def job(i, *conditions):
+            return dict(posting_job_id=i, requirements=list(conditions))
+        result = recommend([
+            job(1, req("preferred","sql"), req("preferred","SQL")),
+            job(2, req("preferred","SQL"), req("required","SQL")),
+            job(3, req("required","SQL"), req("preferred","SQLD")),
+        ], profile)
+        self.assertEqual([r["posting_job_id"] for r in result], [3,2,1])
+        self.assertEqual(result[0]["matched_preferred"], ["SQLD"])
+        self.assertEqual(result[1]["matched_preferred"], [])
+        self.assertEqual(result[1]["best"]["kind"], "required")
+        self.assertEqual(result[1]["rank_value"], 2 * result[2]["rank_value"])
+
+    @patch("rag.conversation.candidates")
+    def test_priority_switch_preserves_region(self, read):
+        def job(i, area, sim, tags):
+            return dict(posting_job_id=i, role="개발자", company="테스트", location=area,
+                        employment_type="정규직", source_url="", requirements=[
+                            dict(kind="required", keywords=tags, evidence="원문", similarity=sim)])
+        read.return_value = [job(1,"서울",.9,[]), job(2,"서울",.3,["SQL"]), job(3,"부산",1,["SQL"])]
+        chat = Conversation("supabase")
+        def ids(text):
+            return [s["id"] for s in chat.ask(text,online=False)["sources"]]
+        self.assertEqual(ids("서울에서 SQL 보유 역량 우선으로 추천"), [2,1])
+        self.assertEqual(ids("직무 위주로 다시 추천"), [1,2])
+        self.assertEqual(ids("서울 선호로 다시 추천"), [1,2,3])
+        self.assertEqual(ids("서울에서만 보여줘"), [1,2])
+
     def test_priority(self):
         profile = dict(skills=["SQL"], certificates=[], career="신입")
         rows = [dict(posting_job_id=i, employment_type="정규직", location=area,

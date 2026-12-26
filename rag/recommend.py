@@ -58,6 +58,22 @@ def related_data_jobs(ranked, role):
     return sorted(choices, key=lambda r: (r["local"], r["depth"]), reverse=True)[:3]
 
 
+def skill_matches(reqs, tags):
+    """동일 기술은 한 번만 계산하고 필수와 우대에 모두 있으면 필수로 분류한다."""
+    required, preferred = {}, {}
+    for req in reqs:
+        bucket = preferred if req.get("kind") == "preferred" else required
+        for name in req["keywords"]:
+            key = name.strip().casefold()
+            if key in tags:
+                bucket.setdefault(key, name.strip())
+    for key in required:
+        preferred.pop(key, None)
+    # 프로필에서 최대 네 기술을 기준으로 점수를 정규화한다.
+    strength = min(1, (len(required) + .5 * len(preferred)) / max(1, min(4, len(tags))))
+    return sorted(required.values()), sorted(preferred.values()), strength
+
+
 def recommend(rows, profile, *, region="전국", employment="전체", priority="직무",
               keyword="", strict=False, top_k=7):
     tags = {t.strip().casefold() for t in profile["skills"] + profile["certificates"] if t.strip()}
@@ -80,13 +96,15 @@ def recommend(rows, profile, *, region="전국", employment="전체", priority="
         matches = [r for r in reqs if text and text in r["evidence"].casefold()]
         if text and not matches and text not in (row["company"]+" "+row["role"]).casefold():
             continue
-        def overlap(r):
-            return {k for k in r["keywords"] if k.casefold() in tags}
-        hits = sorted(set().union(*(overlap(r) for r in reqs)))
-        best = max(matches or reqs, key=lambda r: (r.get("similarity", 0), len(overlap(r))))
-        similarity = best.get("similarity", 0)
-        interest = min(len(hits), 4)/4
+        required, preferred, interest = skill_matches(reqs, tags)
+        hits = sorted(required + preferred)
         weights = {"직무": (70,20,10), "보유 역량": (30,60,10), "근무지": (30,15,55)}[priority]
+        def evidence_score(req):
+            strength = skill_matches([req], tags)[2]
+            return weights[0] * req.get("similarity", 0) + weights[1] * strength
+        best = max(matches or reqs, key=evidence_score)
+        similarity = max(q.get("similarity", 0) for q in (matches or reqs))
         score = weights[0]*similarity + weights[1]*interest + weights[2]*int(local)
-        ranking.append(dict(row, matched=hits, local=local, best=best, rank_value=score))
+        ranking.append(dict(row, matched=hits, matched_required=required, matched_preferred=preferred,
+                            local=local, best=best, rank_value=score))
     return sorted(ranking, key=lambda r: (-r["rank_value"],r["posting_job_id"]))[:top_k]
