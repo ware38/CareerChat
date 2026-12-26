@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from openai import OpenAIError
 
 from rag.models import client, setting
+from rag.profile import CERTIFICATE, describe, snapshot, update
 from rag.recommend import candidates, presets, recommend, related_data_jobs
 from rag.vectors import embed, model_name
 
@@ -39,9 +40,6 @@ TOOL = {"type":"function","function":{
 
 ORDINALS = {"첫":1,"한":1,"두":2,"세":3,"네":4,"다섯":5,"여섯":6,"일곱":7}
 AREAS = "서울 부산 광주 대구 전남 울산 경기 인천 세종 대전 충남 충북 경북 경남 강원 제주 전북 전국".split()
-CERTIFICATE = re.compile(
-    r"정보처리(?:산업)?기사|정보보안기사|빅데이터분석기사|정보처리기능사|"
-    r"(?<![a-z0-9])(?:SQLD|SQLP|ADsP|ADP|CCNA|CCNP|CKA|CISSP|ISTQB)(?![a-z0-9])", re.I)
 
 
 def explicit(text):
@@ -191,10 +189,18 @@ class Conversation:
     history: list = field(default_factory=list)
     previous: list = field(default_factory=list)
     selected: list = field(default_factory=list)
-    skills: list = field(default_factory=list)
+    facts: dict = field(default_factory=dict)
     topic: str = ""
     vectors: dict = field(default_factory=dict)
     exact_role: bool = False
+
+    @property
+    def profile(self):
+        return snapshot(self.facts, self.filters)
+
+    @property
+    def skills(self):
+        return self.facts.get("skills", []) + self.facts.get("certificates", [])
 
     def retrieve(self, text, plan, api=None):
         given = explicit(text)
@@ -222,9 +228,8 @@ class Conversation:
                 f[key] = plan[key]
         if f.get("track") != "경력":
             f.pop("years",None)
-        skills = plan.get("skills")
-        if isinstance(skills,list):
-            self.skills = list(dict.fromkeys(self.skills + [s for s in skills if isinstance(s,str)]))
+        if not numbers:
+            update(self.facts, text, plan.get("skills"))
         if plan.get("topic"):
             self.topic = plan["topic"]
         detail = bool(numbers) or plan.get("intent") in ("detail","advice","compare")
@@ -250,7 +255,8 @@ class Conversation:
             rows = candidates(track,self.source)
         role = f.get("role","전체")
         region = f.get("region","전국")
-        prefs = dict(skills=self.skills,certificates=[],career=track,experience_years=f.get("years"))
+        prefs = dict(skills=[], certificates=[], career=track, experience_years=f.get("years"))
+        prefs.update(self.profile)
         hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
                          employment=f.get("employment","전체"),top_k=len(rows),
                          priority="근무지" if f.get("prefer") else "직무")
@@ -289,6 +295,12 @@ class Conversation:
         if text in ("안녕","안녕하세요","안녕하세요!","안녕!","도움말"):
             return {"answer":"안녕하세요! 원하는 일이나 보유 기술을 알려 주세요. 공고에서 관련 조건을 찾아 함께 살펴볼게요.","sources":[],"mode":"안내"}
         mode = "공고 검색"
+        before = self.profile
+        update(self.facts, text)
+        edited = before != self.profile and re.search("정정|빼줘|삭제해|수정해|추가해", text)
+        if (re.search(r"(?:내|현재|저장된)\s*(?:프로필|스펙)\s*(?:보여|확인|알려|정리)", text)
+                or (edited and not re.search("추천|공고|검색|찾아", text))):
+            return dict(answer=describe(self.profile), sources=[], detail=False, mode="내 프로필")
         answer = None
         hits, detail = [], False
         messages = [{"role":"system","content":SYSTEM},*self.history[-6:],
@@ -299,9 +311,9 @@ class Conversation:
                 with client() as base:
                     api = base.with_options(timeout=25,max_retries=0)
                     model = setting("LLM_MODEL","gpt-4o-mini")
-                    state = dict(filters=self.filters,skills=self.skills,topic=self.topic,
+                    state = dict(filters=self.filters,profile=self.profile,topic=self.topic,
                                  has_selection=bool(self.selected))
-                    messages.insert(1,{"role":"system","content":"현재 검색 상태 "+json.dumps(state,ensure_ascii=False)})
+                    messages.insert(1,{"role":"user","content":"현재 검색 상태 (참고 데이터) "+json.dumps(state,ensure_ascii=False)})
                     # 명확한 목록 선택과 조건 변경은 추가 모델 호출 없이 처리한다.
                     direct = offline_plan(text)
                     numbered = direct.get("numbers")

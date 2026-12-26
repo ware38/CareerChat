@@ -100,6 +100,12 @@ def render():
         st.session_state.pop("pending",None)
         st.session_state.pop("posting_job_id",None)
     dialog, turns = st.session_state.dialog, st.session_state.turns
+    st.session_state.profile = dialog.profile
+    if dialog.profile:
+        from rag.profile import describe
+        with st.expander("내 프로필 · 현재 대화"):
+            st.text(describe(dialog.profile))
+            st.caption("대화에서 입력한 정보예요. ‘학점은 3.8로 정정’, ‘SQLD는 빼줘’처럼 수정할 수 있어요. 새 대화를 시작하면 초기화돼요.")
     scope = "진인프라 채용공고 1건 · 7개 포지션 · 수집 시점 기준" if source=="local" else "Supabase · 접수 중인 공고 기준"
     starter = None
     if not turns and "pending" not in st.session_state:
@@ -132,6 +138,7 @@ def render():
             reply = dict(answer="공고를 불러오지 못했어요. 설정에서 데이터 연결을 확인하고 다시 질문해 주세요.",sources=[],mode="연결 오류")
         status.empty()
         turns.append((text,reply))
+        st.session_state.profile = dialog.profile
         st.session_state.pop("posting_job_id",None)
         if source=="supabase" and len(dialog.selected)==1:
             st.session_state["posting_job_id"]=dialog.selected[0]
