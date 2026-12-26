@@ -118,7 +118,10 @@ def render():
         st.markdown('<div class="hero">'+ICON+'<h1>어떤 일을 찾고 있어요?</h1>'
                     '<p>쌓아 온 경험이나 원하는 근무 조건을 편하게 말해 주세요.<br>'
                     '공고를 찾아보고, 어떤 점이 유리한지 함께 살펴볼게요.</p></div>',unsafe_allow_html=True)
-        for i,(msg,icon) in enumerate(PROMPTS):
+        prompts = list(PROMPTS)
+        if source == "supabase":
+            prompts[3] = ("전산세무 2급이 있어. 회계 신입 공고 추천해줘", ":material/calculate:")
+        for i,(msg,icon) in enumerate(prompts):
             if i%2==0:
                 cols=st.columns(2)
             if cols[i%2].button(msg, icon=icon, width="stretch",key=f"starter{i}"):

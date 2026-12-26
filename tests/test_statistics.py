@@ -44,6 +44,8 @@ class StatisticsTests(TestCase):
         self.assertIn("외국계(외국 투자기업) | 1", foreign)
         self.assertNotIn("벤처기업 |", foreign)
         self.assertNotIn("중견기업 |", chat.ask("벤처기업 통계")["answer"])
+        read.return_value.append(row(6,"국내 공공기관·공기업"))
+        self.assertIn("국내 공공기관·공기업 | 1", chat.ask("공공기관 통계")["answer"])
         read.return_value = []
         self.assertIn("없어", chat.ask("기업 규모별 통계")["answer"])
 

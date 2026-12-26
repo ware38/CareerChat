@@ -6,6 +6,7 @@ from contextlib import closing
 from database.connection import connect
 from ingestion.prototype import DB, read
 from rag.jobs import _rows
+from rag.profile import skill_key
 
 
 def presets():
@@ -70,7 +71,7 @@ def skill_matches(reqs, tags):
     for req in reqs:
         bucket = preferred if req.get("kind") == "preferred" else required
         for name in req["keywords"]:
-            key = name.strip().casefold()
+            key = skill_key(name)
             if key in tags:
                 bucket.setdefault(key, name.strip())
     for key in required:
@@ -82,7 +83,7 @@ def skill_matches(reqs, tags):
 
 def recommend(rows, profile, *, region="전국", employment="전체", priority="직무",
               keyword="", strict=False, top_k=7):
-    tags = {t.strip().casefold() for t in profile["skills"] + profile["certificates"] if t.strip()}
+    tags = {skill_key(t) for t in profile["skills"] + profile["certificates"] if t.strip()}
     ranking = []
     for row in rows:
         if employment != "전체" and row["employment_type"] != employment:

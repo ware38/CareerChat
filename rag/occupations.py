@@ -1,0 +1,29 @@
+"""IT 외 직무의 수집·추천·통계에서 공유하는 직무명 기준."""
+import re
+
+
+BUSINESS = {
+    "마케팅": r"마케팅|마케터|marketing|marketer",
+    "영업": r"영업|세일즈|(?<![a-z])sales(?![a-z])",
+    "회계": r"회계|경리|세무|accounting",
+    "재무": r"재무|자금관리|finance",
+    "인사": r"인사(?!시스템|말)|채용담당|리크루터|recruiter|(?<![a-z])HR(?:M|D|BP)?(?![a-z])",
+    "경영지원": r"경영\s*지원|총무|일반행정|사무행정",
+    "경영기획": r"경영\s*기획|전략\s*기획|사업\s*기획",
+    "물류": r"물류|(?<![a-z])SCM(?![a-z])|logistics|공급망",
+    "구매": r"구매|자재관리|procurement",
+    "무역": r"무역|수출입|통관",
+    "품질관리": r"품질\s*(?:보증|관리|검사)|(?<![a-z])QC(?![a-z])",
+    "생산관리": r"생산\s*관리|생산\s*기획",
+    "디자인": r"디자인|디자이너|designer",
+}
+
+
+def business_role(title):
+    return next((key for key, pattern in BUSINESS.items() if re.search(pattern, title, re.I)), None)
+
+
+def role_match(query, title, normalize):
+    if query in BUSINESS:
+        return bool(re.search(BUSINESS[query], title, re.I))
+    return normalize(query) in normalize(title)

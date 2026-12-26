@@ -3,7 +3,8 @@ import re
 from collections import Counter, defaultdict
 
 from database.connection import run
-from rag.profile import CERTIFICATE, TECH
+from rag.profile import CERTIFICATE, TECH, skill_key
+from rag.occupations import BUSINESS
 
 
 def requested(text):
@@ -37,6 +38,7 @@ def fill_sizes(db, rows):
 
 
 ROLES = {
+    **BUSINESS,
     "백엔드": r"백엔드|back[- ]?end", "프론트엔드": r"프론트엔드|front[- ]?end",
     "풀스택": r"풀스택|full[- ]?stack", "DBA": r"DBA|데이터베이스\s*관리자",
     "데이터 엔지니어": r"(?:데이터|data)\s*(?:엔지니어|engineer)",
@@ -63,7 +65,7 @@ def summarize(rows, text, filters):
     role_view = bool(re.search(r"직무\s*별", text))
     role = filters.get("role")
     if not role and not role_view:
-        role = next((name for name in ROLES if name in text), None)
+        role = next((name for name in ROLES if name in CERTIFICATE.sub("", text)), None)
     scope = []
     for key in ("track", "region", "employment"):
         value = filters.get(key)
@@ -80,17 +82,18 @@ def summarize(rows, text, filters):
         return "해당 조건에 맞는 포지션이 없어 통계를 계산할 수 없어요."
     kinds = [k for k, name in (("required","필수"), ("preferred","우대")) if name in text]
     scope.append("필수" if kinds == ["required"] else "우대" if kinds == ["preferred"] else "필수·우대 합산")
-    tags = {k.casefold(): k for r in rows for q in r["requirements"] for k in q["keywords"]}
+    tags = {skill_key(k): k for r in rows for q in r["requirements"] for k in q["keywords"]}
     asked = TECH.findall(text) + CERTIFICATE.findall(text)
     other = re.findall(r"(?<![a-z0-9])(?:[a-z][a-z0-9+#.-]*(?:/[a-z]+)?)(?![a-z0-9])", text, re.I)
     for word in other:
-        if word.casefold() in ("top","dba","qa","backend","frontend","data","engineer","analyst","end","back","front"):
+        if word.casefold() in ("top","dba","qa","backend","frontend","data","engineer","analyst","end","back","front") or (
+                role in BUSINESS and re.fullmatch(BUSINESS[role], word, re.I)):
             continue
         if not any(word.casefold() in tag.casefold().split() for tag in asked):
             asked.append(word)
-    selected = list(dict.fromkeys(k.casefold() for k in asked))
+    selected = list(dict.fromkeys(skill_key(k) for k in asked))
     for k in asked:
-        tags.setdefault(k.casefold(), k)
+        tags[skill_key(k)] = k
     groups = defaultdict(list)
     missing = 0
     sizes = SIZE_TERMS.findall(text)
@@ -99,11 +102,12 @@ def summarize(rows, text, filters):
             missing += 1
             continue
         if sizes and r["company_size"] not in sizes and not (
-                "외국계" in sizes and r["company_size"].startswith("외국계(")):
+                ("외국계" in sizes and r["company_size"].startswith("외국계("))
+                or (r["company_size"] == "국내 공공기관·공기업" and {"공기업","공공기관"}.intersection(sizes))):
             continue
         key = " · ".join(x for x in (r["company_size"] if size_view else None,
                                      group(r["role"]) if role_view else None) if x) or "전체"
-        groups[key].append({k.casefold() for q in r["requirements"] if not kinds or q["kind"] in kinds
+        groups[key].append({skill_key(k) for q in r["requirements"] if not kinds or q["kind"] in kinds
                             for k in q["keywords"] if "자격증" not in text or selected or CERTIFICATE.fullmatch(k)})
     lines = [" · ".join(scope) + f" | 대상 {len(rows)}개 포지션"]
     if size_view:
