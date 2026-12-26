@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from rag.conversation import Conversation
+from rag.conversation import Conversation, evidence_answer, offline_plan, role_key
 from rag.recommend import recommend
 from ingestion.prototype import DB
 
@@ -20,6 +20,25 @@ class RankingTest(unittest.TestCase):
 
 
 class ConversationTest(unittest.TestCase):
+    def test_data_role_and_sql_skills(self):
+        plan = offline_plan("SQLD와 SQL 보유한 신입 데이터엔지니어 추천")
+        self.assertEqual(role_key(plan["role"]), role_key("Data Engineer"))
+        self.assertEqual(set(plan["skills"]), {"SQLD", "SQL"})
+        self.assertEqual(offline_plan("SQLD 보유")["skills"], ["SQLD"])
+        self.assertEqual(role_key("데이터 분석가"), role_key("Data Analyst"))
+
+    def test_certificate_must_be_supported_by_evidence(self):
+        row = dict(company="회사", role="개발", location="서울", requirements=[
+            dict(kind="required", evidence="SQL 활용", keywords=["SQL"]),
+            dict(kind="preferred", evidence="자격증 보유자 우대", keywords=[])])
+        def answer(text):
+            return evidence_answer(text, [row], True, [])
+        self.assertIn("확인할 수 없어요", answer("SQLD는 필수야?"))
+        self.assertIn("**우대**", answer("자격증은 필수야?"))
+        self.assertNotIn("SQL 활용", answer("자격증은 필수야?"))
+        row["requirements"].append(dict(kind="required", evidence="SQLD 또는 SQLP", keywords=[]))
+        self.assertIn("**필수** · SQLD 또는 SQLP", answer("sqld는 필수야?"))
+
     @patch("rag.conversation.candidates")
     def test_follow_up_uses_visible_order(self, read):
         read.return_value = [

@@ -39,6 +39,9 @@ TOOL = {"type":"function","function":{
 
 ORDINALS = {"첫":1,"한":1,"두":2,"세":3,"네":4,"다섯":5,"여섯":6,"일곱":7}
 AREAS = "서울 부산 광주 대구 전남 울산 경기 인천 세종 대전 충남 충북 경북 경남 강원 제주 전북 전국".split()
+CERTIFICATE = re.compile(
+    r"정보처리(?:산업)?기사|정보보안기사|빅데이터분석기사|정보처리기능사|"
+    r"(?<![a-z0-9])(?:SQLD|SQLP|ADsP|ADP|CCNA|CCNP|CKA|CISSP|ISTQB)(?![a-z0-9])", re.I)
 
 
 def explicit(text):
@@ -78,9 +81,13 @@ def offline_plan(text):
             break
     if re.search(r"\bback[- ]?end",text,re.I):
         info["role"] = "백엔드"
+    if re.search(r"데이터\s*엔지니어|data[\s-]*engineer", text, re.I):
+        info["role"] = "데이터 엔지니어"
+    elif re.search(r"데이터\s*분석가|data[\s-]*analyst", text, re.I):
+        info["role"] = "데이터 분석"
     if re.search("모든 직무|직무 무관|직무 전체",text):
         info["role"] = "전체"
-    words = re.findall(r"정보처리기사|정보보안기사|CCNA|CKA|VPN|네트워크|클라우드|서버|컨설팅|영업|Docker|Kubernetes|Kotlin|Python|Java(?!Script)|Spring|Kafka|AWS|PHP",text,re.I)
+    words = CERTIFICATE.findall(text) + re.findall(r"(?<![a-z0-9])SQL(?![a-z0-9])|VPN|네트워크|클라우드|서버|컨설팅|영업|Docker|Kubernetes|Kotlin|Python|Java(?!Script)|Spring|Kafka|AWS|PHP",text,re.I)
     if words:
         info["topic"] = " ".join(words)
         if re.search("있어|있고|가진|갖고|보유|땄|해봤", text):
@@ -94,6 +101,8 @@ def title(r):
 
 def role_key(role):
     value = re.sub(r"[\s·/-]+", "", role.casefold()).replace("backend", "백엔드")
+    value = value.replace("dataengineer", "데이터엔지니어").replace("dataanalyst", "데이터분석")
+    value = value.replace("데이터분석가", "데이터분석")
     return re.sub(r"(?:백엔드)+(?:개발자?|엔지니어|developer|engineer)?", "백엔드", value)
 
 
@@ -107,6 +116,21 @@ def evidence_answer(text, rows, detail, skills):
         return "\n".join("- **" + ("필수" if r["kind"] == "required" else "우대")
                          + "** · " + " ".join(r["evidence"].split()) for r in items)
     heading = f"**{row['company']} · {title(row)}**"
+    if detail and ("자격증" in text or CERTIFICATE.search(text)):
+        named = {s.casefold() for s in CERTIFICATE.findall(text)}
+        certs = []
+        for req in reqs:
+            evidence = req["evidence"]
+            found = {s.casefold() for s in CERTIFICATE.findall(evidence)}
+            if (named & found) or (not named and (found or "자격증" in evidence)):
+                certs.append(req)
+        if not certs:
+            return heading + "\n\n조회한 지원 요건에는 해당 자격증 언급이 없어 필수 여부를 확인할 수 없어요. 공고 원문도 확인해 주세요."
+        if re.search(r"우대(?:\s*사항)?만", text):
+            certs = [q for q in certs if q["kind"] == "preferred"]
+        elif re.search(r"필수(?:\s*조건)?만", text):
+            certs = [q for q in certs if q["kind"] == "required"]
+        return heading + "\n\n" + (lines(certs) or "해당 구분에는 언급이 없어요.")
     if not detail and re.search(r"개발\s*경험[이가은는]*\s*(?:전혀\s*)?없", text):
         years = [r for r in reqs if r["kind"] == "required" and
                  re.search(r"개발\s*경험.{0,8}\d+\s*년\s*이상", r["evidence"]) and
