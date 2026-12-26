@@ -20,6 +20,32 @@ class RankingTest(unittest.TestCase):
 
 
 class ConversationTest(unittest.TestCase):
+    @patch("rag.conversation.candidates")
+    def test_alternatives_keep_filters_and_visible_ids(self, read):
+        def row(i, role, area, employment, evidence):
+            return dict(posting_job_id=i, company="회사", role=role, location=area,
+                        employment_type=employment, source_url="https://example.com",
+                        requirements=[dict(evidence=evidence, kind="preferred", keywords=[])])
+        read.return_value = [
+            row(1,"DBA","부산","정규직","MySQL 운영"),
+            row(2,"백엔드","서울","인턴","DB 설계"),
+            row(3,"보안","서울","정규직","SQLmap 사용"),
+            row(4,"서버","서울","정규직","MySQL 활용"),
+            row(5,"웹","서울","정규직","DB 설계 경험")]
+        c = Conversation("supabase")
+        result = c.ask("서울 신입 DBA 정규직 추천", online=False)
+        self.assertIn("공고는 없어요", result["answer"])
+        self.assertEqual(c.previous, [5, 4])
+        self.assertEqual(result["sources"][0]["evidence"], "DB 설계 경험")
+        self.assertEqual(result["sources"][0]["related_kind"], "preferred")
+        c.ask("두 번째 공고 우대사항은?", online=False)
+        self.assertEqual(c.selected, [4])
+        self.assertFalse(c.ask("DBA만 추천", online=False)["sources"])
+        self.assertFalse(c.selected)
+        exact = c.ask("전국으로 바꿔줘", online=False)["sources"]
+        self.assertEqual([s["id"] for s in exact], [1])
+        self.assertNotIn("related_kind", exact[0])
+
     def test_data_role_and_sql_skills(self):
         plan = offline_plan("SQLD와 SQL 보유한 신입 데이터엔지니어 추천")
         self.assertEqual(role_key(plan["role"]), role_key("Data Engineer"))

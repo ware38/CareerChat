@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from openai import OpenAIError
 
 from rag.models import client, setting
-from rag.recommend import candidates, presets, recommend
+from rag.recommend import candidates, presets, recommend, related_data_jobs
 from rag.vectors import embed, model_name
 
 SYSTEM = """너는 CareerChat 취업 상담사다. 한국어 존댓말로 질문에 바로 답한다.
@@ -81,7 +81,9 @@ def offline_plan(text):
             break
     if re.search(r"\bback[- ]?end",text,re.I):
         info["role"] = "백엔드"
-    if re.search(r"데이터\s*엔지니어|data[\s-]*engineer", text, re.I):
+    if re.search(r"데이터베이스\s*관리자|database\s*administrator", text, re.I):
+        info["role"] = "DBA"
+    elif re.search(r"데이터\s*엔지니어|data[\s-]*engineer", text, re.I):
         info["role"] = "데이터 엔지니어"
     elif re.search(r"데이터\s*분석가|data[\s-]*analyst", text, re.I):
         info["role"] = "데이터 분석"
@@ -101,6 +103,7 @@ def title(r):
 
 def role_key(role):
     value = re.sub(r"[\s·/-]+", "", role.casefold()).replace("backend", "백엔드")
+    value = value.replace("데이터베이스관리자", "dba").replace("databaseadministrator", "dba")
     value = value.replace("dataengineer", "데이터엔지니어").replace("dataanalyst", "데이터분석")
     value = value.replace("데이터분석가", "데이터분석")
     return re.sub(r"(?:백엔드)+(?:개발자?|엔지니어|developer|engineer)?", "백엔드", value)
@@ -191,6 +194,7 @@ class Conversation:
     skills: list = field(default_factory=list)
     topic: str = ""
     vectors: dict = field(default_factory=dict)
+    exact_role: bool = False
 
     def retrieve(self, text, plan, api=None):
         given = explicit(text)
@@ -206,6 +210,13 @@ class Conversation:
             plan = {**offline_plan(text), "intent":"search"}
         plan = {**plan, **given}
         f = self.filters
+        if not numbers and plan.get("intent") == "search":
+            if plan.get("role") and role_key(plan["role"]) != role_key(f.get("role", "")):
+                self.exact_role = False
+            if re.search(r"(?:DBA|관리자|엔지니어|분석가?|직무|engineer|analyst|administrator)\s*(?:공고\s*)?만|대안\s*제외|정확히\s*일치", text, re.I):
+                self.exact_role = True
+            elif re.search(r"비슷한|유사\s*직무|관련\s*직무|대안도", text):
+                self.exact_role = False
         for key in ("region","employment","role","track","years","prefer"):
             if plan.get(key) is not None:
                 f[key] = plan[key]
@@ -238,13 +249,23 @@ class Conversation:
         if not rows and vector:
             rows = candidates(track,self.source)
         role = f.get("role","전체")
-        if role and role!="전체" and not targets:
-            rows = [r for r in rows if role_key(role) in role_key(r["role"])]
         region = f.get("region","전국")
         prefs = dict(skills=self.skills,certificates=[],career=track,experience_years=f.get("years"))
         hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
                          employment=f.get("employment","전체"),top_k=len(rows),
                          priority="근무지" if f.get("prefer") else "직무")
+        if role and role != "전체" and not targets:
+            exact = [r for r in hits if role_key(role) in role_key(r["role"])]
+            if not exact and not detail and not self.exact_role:
+                alternatives = related_data_jobs(hits, role_key(role))
+                if alternatives:
+                    self.previous = [r["posting_job_id"] for r in alternatives]
+                    self.selected = []
+                    return alternatives, False, (
+                        f"현재 조건에 맞는 **{role}** 공고는 없어요. "
+                        "다른 직무 중 관련 기술이 필수 또는 우대 요건에 나온 공고를 골랐어요. "
+                        "번호를 고르면 해당 공고의 지원 조건을 확인해 드릴게요.")
+            hits = exact
         if targets:
             by_id = {r["posting_job_id"]:r for r in hits}
             if not all(n in by_id for n in targets):
@@ -304,7 +325,7 @@ class Conversation:
                         progress("공고 원문에서 근거를 찾고 있어요…")
                     hits, detail, answer = self.retrieve(text,plan,api)
                     used = True
-                    if hits:
+                    if hits and not answer:
                         answer = evidence_answer(text, hits, detail, self.skills)
                     if hits and not answer:
                         records = []
@@ -330,7 +351,9 @@ class Conversation:
             hits, detail, answer = self.retrieve(text,offline_plan(text))
         answer = answer or evidence_answer(text,hits,detail,self.skills) or fallback_answer(text,hits,detail)
         sources = [dict(id=r["posting_job_id"],title=title(r),company=r["company"],url=r["source_url"],
-                        evidence=r["best"]["evidence"],employment=r["employment_type"]) for r in hits]
+                        evidence=r["best"]["evidence"],
+                        **({"related_kind":r["best"]["kind"]} if r.get("related") else {}),
+                        employment=r["employment_type"]) for r in hits]
         note = "\n".join(f"{i}. {s['title']}" for i,s in enumerate(sources,1)) if not detail else ""
         self.history.extend([{"role":"user","content":text},{"role":"assistant","content":answer+"\n"+note}])
         return dict(answer=answer,sources=sources,detail=detail,mode=mode)

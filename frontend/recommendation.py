@@ -71,9 +71,10 @@ def response(reply):
             if urlsplit(link).scheme in ("https","http"):
                 title = f'<a target="_blank" rel="noopener noreferrer" href="{escape(link)}">{title} ↗</a>'
             if not reply["detail"]:
+                label = {"required":"관련 직무 · 필수 · ", "preferred":"관련 직무 · 우대 · "}.get(item.get("related_kind"), "")
                 st.markdown(f'<div class="ref"><b>{i}.</b>{title}　<small>{escape(item["company"])} · '
                             f'{escape(item["employment"] or "고용형태 미기재")}</small><br>'
-                            f'{escape(item["evidence"])}</div>',unsafe_allow_html=True)
+                            f'{label}{escape(item["evidence"])}</div>',unsafe_allow_html=True)
             else:
                 links.append(title)
         if links:

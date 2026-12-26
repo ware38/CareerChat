@@ -30,6 +30,34 @@ def tokens(text):
     return [s.strip() for s in re.split(r"[,，\n]", text) if s.strip()]
 
 
+DATA_TERMS = re.compile(
+    r"(?<![a-z0-9])(?:SQL|MySQL|PostgreSQL|MSSQL|NoSQL|RDBMS|DBMS|DB|ETL|ELT|Airflow|Spark)(?![a-z0-9])"
+    r"|데이터베이스|데이터\s*(?:파이프라인|웨어하우스|마트|모델링|분석|시각화|전처리)", re.I)
+DB_TERMS = re.compile(
+    r"(?<![a-z0-9])(?:MySQL|PostgreSQL|MSSQL|NoSQL|RDBMS|DBMS|DB)(?![a-z0-9])"
+    r"|데이터베이스|(?:SQL|쿼리)\s*(?:튜닝|최적화|성능)", re.I)
+
+
+def related_data_jobs(ranked, role):
+    """이미 지원 조건을 통과한 공고에서 관련 근거가 가장 강한 세 건만 제시한다."""
+    if role not in ("dba", "데이터엔지니어", "데이터분석"):
+        return []
+    pattern = DB_TERMS if role == "dba" else DATA_TERMS
+    choices = []
+    for row in ranked:
+        def relevance(req):
+            evidence = req["evidence"]
+            depth = bool(re.search(r"설계|모델링|튜닝|성능|최적화|파이프라인|전처리|시각화", evidence))
+            return depth, req["kind"] == "required", req.get("similarity", 0)
+        matches = [r for r in row["requirements"] if pattern.search(r["evidence"])]
+        if not matches:
+            continue
+        best = max(matches, key=relevance)
+        choices.append(dict(row, best=best, related=True, depth=relevance(best)[0]))
+    # 같은 수준의 근거에서는 기존 프로필·지역·유사도 순위를 보존한다.
+    return sorted(choices, key=lambda r: (r["local"], r["depth"]), reverse=True)[:3]
+
+
 def recommend(rows, profile, *, region="전국", employment="전체", priority="직무",
               keyword="", strict=False, top_k=7):
     tags = {t.strip().casefold() for t in profile["skills"] + profile["certificates"] if t.strip()}
