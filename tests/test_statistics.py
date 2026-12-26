@@ -39,6 +39,11 @@ class StatisticsTests(TestCase):
         self.assertIn("미확인 1개 제외", result)
         self.assertIn("중견기업 | 1 | Python 1개(100.0%)", result)
         self.assertNotIn("계열사·자회사 |", chat.ask("대기업 통계")["answer"])
+        read.return_value += [row(4, "벤처기업"), row(5, "외국계(외국 투자기업)")]
+        foreign = chat.ask("외국계 기업 통계")["answer"]
+        self.assertIn("외국계(외국 투자기업) | 1", foreign)
+        self.assertNotIn("벤처기업 |", foreign)
+        self.assertNotIn("중견기업 |", chat.ask("벤처기업 통계")["answer"])
         read.return_value = []
         self.assertIn("없어", chat.ask("기업 규모별 통계")["answer"])
 

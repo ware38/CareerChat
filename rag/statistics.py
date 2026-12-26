@@ -51,8 +51,11 @@ def group(role):
     return next((name for name, pattern in ROLES.items() if re.search(pattern, role, re.I)), "기타")
 
 
+SIZE_TERMS = re.compile(r"대기업 계열사·자회사|중소기업|중견기업|대기업|강소기업|벤처기업|외국계|공기업|공공기관")
+
+
 def by_size(text):
-    return bool(re.search(r"기업\s*규모|기업\s*구분|회사\s*규모|대기업|중견기업|중소기업|강소기업", text))
+    return bool(re.search(r"기업\s*규모|기업\s*구분|회사\s*규모", text) or SIZE_TERMS.search(text))
 
 
 def summarize(rows, text, filters):
@@ -90,12 +93,13 @@ def summarize(rows, text, filters):
         tags.setdefault(k.casefold(), k)
     groups = defaultdict(list)
     missing = 0
-    sizes = re.findall(r"대기업 계열사·자회사|중소기업|중견기업|대기업|강소기업", text)
+    sizes = SIZE_TERMS.findall(text)
     for r in rows:
         if size_view and not r["company_size"]:
             missing += 1
             continue
-        if sizes and r["company_size"] not in sizes:
+        if sizes and r["company_size"] not in sizes and not (
+                "외국계" in sizes and r["company_size"].startswith("외국계(")):
             continue
         key = " · ".join(x for x in (r["company_size"] if size_view else None,
                                      group(r["role"]) if role_view else None) if x) or "전체"
@@ -103,7 +107,7 @@ def summarize(rows, text, filters):
                             for k in q["keywords"] if "자격증" not in text or selected or CERTIFICATE.fullmatch(k)})
     lines = [" · ".join(scope) + f" | 대상 {len(rows)}개 포지션"]
     if size_view:
-        lines.append(f"기업 구분 미확인 {missing}개 제외. 계열사·강소기업은 별도 분류해요.")
+        lines.append(f"기업 구분 미확인 {missing}개 제외. 채용 사이트의 기업 구분을 기준으로 집계해요.")
     if not groups:
         return "\n\n".join(lines + ["해당 기업 구분을 확인할 수 있는 포지션이 없어요."])
     lines += ["", "| 분류 | 포지션 수 | 키워드별 포지션 수와 비율 |", "|---|---:|---|"]
