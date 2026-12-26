@@ -65,3 +65,8 @@ class ScaleTests(unittest.TestCase):
         self.assertEqual(read(old.parent / "it_priority" / "queue.json"), items[:1])
         self.assertFalse(priority_role("IT 영업"))
         self.assertTrue(priority_role("MySQL 운영 DBA"))
+        for title in ("DBMS 운영", "Oracle GoldenGate 엔지니어", "개인정보보호 컨설팅",
+                      "시니어 JavaSpring", "데브옵스 엔지니어", "Robot Embedded Engineer"):
+            self.assertTrue(priority_role(title), title)
+        for title in ("DBMS 영업", "의료기기 연구개발", "중국 OEM협력사 개발품질관리"):
+            self.assertFalse(priority_role(title), title)

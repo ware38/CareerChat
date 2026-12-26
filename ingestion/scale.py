@@ -44,8 +44,14 @@ def priority_role(role):
     """우선 검토용 제목 필터. 제외된 원본도 그대로 보존한다."""
     if re.search(r"마케팅|마케터|세일즈|영업|사업개발|기계설계|기구 설계|부동산|콘텐츠 제작|sales", role, re.I):
         return False
+    if re.search(r"상품/제품 기획|개발품질관리|의료기기 연구개발|정보통신공사 설계|제품 H/W 연구개발", role):
+        return False
     return bool(re.search(
         r"프로그래머|개발|소프트웨어|데이터|백엔드|프론트엔드|풀스택|서버|네트워[크킹]|"
+        r"정보보호|임베디드|펌웨어|데브옵스|그룹웨어|가상화 엔지니어|비즈니스 인텔리전스|"
+        r"(?:시스템|플랫폼|솔루션|웹 애플리케이션)\s*엔지니어|솔루션 기술지원|웹\s*서비스 기획|"
+        r"자율주행\s*(?:Control|Planning)|Java(?:Spring|운영)|Forward Deployed Engineer|"
+        r"(?<![a-z])(?:DBMS|Oracle|MySQL|PostgreSQL|Snowflake|NetApp|NLP|Embedded|Firmware|IoT|Vision Engineer)(?![a-z])|"
         r"보안|전산|리눅스|인프라|클라우드|컴퓨터 비전|시스템.{0,6}(?:구축|운영)|"
         r"(?<![a-z])(?:AI|ML|MLE|IT|DBA|SQL|API|SAP|ERP|MES|S/?W|QA|AWS|Linux|Data|DevOps|"
         r"Backend|Frontend|Full[- ]?Stack|Developer|Software|Web|Cloud|Android|iOS)(?![a-z])",
