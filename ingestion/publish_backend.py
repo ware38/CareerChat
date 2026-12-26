@@ -88,24 +88,37 @@ def publish(db, items, model, verify_only=False):
         print(jid, job["role"], len(scores), round(max(scores), 3), flush=True)
 
 
-def batches(model, names):
+def batches(model, names, *, active_only=False):
     items = {}
     for name in dict.fromkeys(names):
         current = batch(model, name)
         if items.keys() & current.keys():
             raise ValueError(f"배치 간 포지션 중복 확인 필요: {name}")
         items.update(current)
+    if active_only:
+        keep = {}
+        for key, item in items.items():
+            issue = active_issue(item[0])
+            if issue:
+                print("제외", key[1], issue)
+            else:
+                keep[key] = item
+        if not keep:
+            raise ValueError("접수 중인 포지션이 없습니다.")
+        return keep
     return items
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true")
+    parser.add_argument("--active-only", action="store_true",
+                        help="마감·접수 전·상태 미확인 공고를 제외하고 검증 및 저장")
     parser.add_argument("--collection", action="append", help="여러 배치를 함께 검증할 때 반복 지정")
     args = parser.parse_args()
     model = model_name()
     names = list(dict.fromkeys(args.collection or ["backend"]))
-    items = batches(model, names)
+    items = batches(model, names, active_only=args.active_only)
     if args.save:
         if any(active_issue(data) for data, _, _ in items.values()):
             raise SystemExit("마감 또는 접수 상태 미확인 공고 포함. 검수 목록을 다시 생성하세요.")
@@ -116,7 +129,8 @@ def main():
         init_demo(db)
         publish(db, items, model)
         publish(db, items, model, verify_only=True)
-        print("임시 DB 검증 통과")
+        print("임시 DB 검증 통과 |", len(items), "개 포지션 |",
+              sum(len(v) for _, v, _ in items.values()), "개 벡터")
         return
     with connect() as db:
         if not isinstance(db, psycopg.Connection):

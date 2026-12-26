@@ -52,6 +52,8 @@ def audit(draft, data, *, approved=False):
         issues.append("경력 범위 오류")
     if approved:
         return issues
+    if job["career"] == "신입·경력" and not re.search(r"신입|경력\s*[:：]?\s*무관|경력\s*제한\s*없", raw):
+        issues.append("신입 지원 가능 여부 확인")
     if "상세내용을 입력하세요" in raw:
         issues.append("미작성 공고 양식")
     if any("우대" in line and re.search(r"법령|법률|보훈|장애인", line)

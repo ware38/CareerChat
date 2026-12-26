@@ -38,6 +38,18 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual([r["number"] for r in exclude_previous(rows, folders)], list("245"))
 
     @patch("ingestion.publish_backend.batch")
+    def test_active_batches(self, batch):
+        valid = (dict(is_closed=False), {}, [])
+        excluded = [dict(is_closed=True), {}, dict(is_closed=False, deadline="2000-01-01"),
+                    dict(is_closed=False, application_start="2099-01-01")]
+        batch.return_value = {("site", str(i)): (d, {}, []) for i, d in enumerate(excluded)}
+        with self.assertRaisesRegex(ValueError, "접수 중"):
+            batches("m", ["one"], active_only=True)
+        batch.return_value[("site", "ok")] = valid
+        self.assertEqual(batches("m", ["one"], active_only=True), {("site", "ok"): valid})
+        self.assertEqual(len(batches("m", ["one"])), 5)
+
+    @patch("ingestion.publish_backend.batch")
     def test_batch_overlap(self, batch):
         batch.side_effect = [{"a": 1}, {"b": 2}, {"a": 1}, {"a": 3}]
         self.assertEqual(batches("m", ["one", "one", "two"]), {"a": 1, "b": 2})
@@ -102,6 +114,16 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(audit(draft, data), [])
         data["jobs"][0]["requirements"].pop()
         self.assertIn("Java", str(audit(draft, data)))
+
+    def test_mixed_track_requires_entry_evidence(self):
+        draft, data = sample()
+        data["jobs"][0]["career"] = "신입·경력"
+        for obj in (draft, data):
+            obj["raw_text"] += "\n경력에 따라 연봉 협의"
+        self.assertIn("신입 지원 가능 여부 확인", audit(draft, data))
+        for obj in (draft, data):
+            obj["raw_text"] += "\n신입 가능"
+        self.assertNotIn("신입 지원 가능 여부 확인", audit(draft, data))
 
     def test_wrong_section_and_bad_evidence(self):
         draft, data = sample()
