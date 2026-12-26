@@ -49,6 +49,9 @@ def save_posting(data, *, vectors=None, model=None, connection=None):
         company = existing["company_id"] if existing else insert(db, "companies",
             dict(name=name, sector=data.get("sector"), company_size=data.get("company_size"),
                  industry=data.get("industry")), "company_id")
+        if existing and data.get("company_size"):
+            run(db, "UPDATE companies SET company_size=%s WHERE company_id=%s AND company_size IS NULL",
+                (data["company_size"], company))
         pid = insert(db, "postings", dict(company_id=company, source_site=site,
             source_posting_id=external, title=title, source_url=url,
             application_start=data.get("application_start"), deadline=data.get("deadline"),

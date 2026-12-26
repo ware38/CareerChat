@@ -15,15 +15,21 @@ def presets():
     return {text: (cache["model"], vec) for text, vec in cache["questions"].items()}
 
 
-def candidates(track, source, vector=None):
+def candidates(track, source, vector=None, *, sizes=False):
+    def read_rows(db):
+        rows = _rows(db, {"career": track}, active=source == "supabase", vector=vector)
+        if sizes:
+            from rag.statistics import fill_sizes
+            fill_sizes(db, rows)
+        return rows
     if source == "local":
         with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
-            return _rows(db, {"career": track}, vector=vector)
+            return read_rows(db)
     if source != "supabase":
         raise ValueError("지원하지 않는 데이터 소스")
     with connect() as db:
-        return _rows(db, {"career": track}, active=True, vector=vector)
+        return read_rows(db)
 
 
 def tokens(text):

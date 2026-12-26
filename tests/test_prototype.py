@@ -143,6 +143,8 @@ class DemoTest(unittest.TestCase):
         self.assertFalse(ask("3번은?")["sources"])
         self.assertEqual(ask("1번은?")["sources"][0]["id"],rows[0]["id"])
         self.assertEqual(len(app.session_state["turns"]),6)
+        self.assertIn("포지션 수",ask("직무별 SQL 비율은?")["answer"])
+        self.assertIn("기업 구분 미확인",ask("기업 규모별 요구 역량 통계")["answer"])
         ask("학점은 3.7/4.5로 정정")
         self.assertEqual(app.session_state["profile"]["gpa"],3.7)
         self.assertNotIn("posting_job_id",app.session_state)

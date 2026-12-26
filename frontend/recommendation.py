@@ -56,6 +56,8 @@ PROMPTS = [
     ("정보처리기사가 있으면 어디에 유리해?", ":material/workspace_premium:"),
     ("클라우드 SE 신입 필수 조건이 뭐야?", ":material/cloud_queue:"),
     ("경력 3년이야. 정규직을 추천해 줘", ":material/business_center:"),
+    ("직무별 SQL 요구 비율은?", ":material/bar_chart:"),
+    ("기업 규모별 요구 역량 통계 보여줘", ":material/analytics:"),
 ]
 
 

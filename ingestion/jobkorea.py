@@ -207,13 +207,18 @@ def _legacy(stream, number, read_frame):
     return _split_rows(page,list(table_rows(body)))
 
 
+def company_type(stream):
+    values = set(re.findall(r'"companyTypeName"\s*:\s*"([^"\\]{1,40})"', stream))
+    return values.pop() if len(values) == 1 else None
+
+
 def inspect_page(html, url, read_frame=None):
     number, selected = identify(url)
     soup = BeautifulSoup(html, "html.parser")
     stream = "".join(_stream(soup))
     start = stream.find('{"metadata":{"jobId":' + number + ',')
     if start < 0:
-        return _legacy(stream, number, read_frame)
+        return dict(_legacy(stream, number, read_frame), company_size=company_type(stream))
     data = json.JSONDecoder().raw_decode(stream[start:])[0]
     meta = data["metadata"]
     period = data["reception"]["applicationPeriod"]
@@ -239,7 +244,7 @@ def inspect_page(html, url, read_frame=None):
     text = "\n".join(d.get_text("\n",strip=True) for d in details)
     return dict(number=number, selected=selected, company=company, title=meta["postingTitle"], titles=titles,
                 always=data["reception"].get("alwaysHire"),close_on_hire=data["reception"].get("closeOnHire"),
-                homepage=home, description=text,
+                homepage=home, description=text, company_size=company_type(stream),
                 image_urls=[i["src"] for d in details for i in d.select("img[src]")],
                 count=meta["positionCount"], status=meta["statusType"], period=period,
                 positions=positions, images=sum(len(d.select("img")) for d in details),
@@ -317,6 +322,7 @@ def _draft(page, role, area, lines, now):
     raw = "\n".join(filter(None, [page["company"], title, employment, *lines]))
     return dict(source_site="jobkorea", source_posting_id=page["number"], source_url=base,
                 company=page["company"], title=page["title"], selected_source_position_id=selected,
+                company_size=page.get("company_size"),
                 application_start=start.date().isoformat() if start else None,
                 deadline=end.date().isoformat() if end else None, is_closed=closed, raw_text=raw,
                 position=dict(source_position_id=selected, position_title=title, role=role.strip(),
