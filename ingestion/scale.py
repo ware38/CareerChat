@@ -62,7 +62,7 @@ def shortlist(root):
     dest = root / "raw" / "it_priority"
     dest.mkdir(parents=True, exist_ok=True)
     selected = {}
-    for batch in ("reuse01", FOLDER.name):
+    for batch in ("reuse01", FOLDER.name, "night01"):
         folder = root / "raw" / batch
         if not (folder / "queue.json").exists():
             continue

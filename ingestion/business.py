@@ -23,7 +23,7 @@ def stage(root):
     excluded = {n for i in read(raw / "it_priority/queue.json") for n in i["files"]}
     groups = defaultdict(list)
     found = {}
-    for name in ("business01", "it06", "reuse01"):
+    for name in ("business01", "it06", "reuse01", "night01"):
         folder = raw / name
         if not (folder / "queue.json").exists():
             continue
