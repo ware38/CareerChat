@@ -58,3 +58,14 @@ class BusinessRoles(unittest.TestCase):
     def test_section_boundary(self):
         parts = list(sections("우대사항\n엑셀 활용\n이런 기술이 필요해요\nERP\n근무형태\n정규직"))
         self.assertEqual(parts[0][2].strip(), "엑셀 활용")
+
+    @patch("rag.conversation.candidates")
+    def test_domain_does_not_override_job(self, read):
+        read.return_value = [dict(posting_job_id=i, role=title, company="회사", location="서울",
+            source_url="", employment_type="정규직", requirements=[dict(
+                kind="required", evidence="ERP 활용",keywords=["ERP"])])
+            for i,title in enumerate(["백엔드 개발자 (물류 시스템)", "물류센터 관리"],1)]
+        chat = Conversation("supabase")
+        self.assertEqual(group(read.return_value[0]["role"]), "백엔드")
+        self.assertEqual([s["id"] for s in chat.ask("물류 추천",online=False)["sources"]], [2])
+        self.assertIn("대상 1개 포지션", chat.ask("물류 ERP 비율",online=False)["answer"])

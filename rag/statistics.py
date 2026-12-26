@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 
 from database.connection import run
 from rag.profile import CERTIFICATE, TECH, skill_key
-from rag.occupations import BUSINESS
+from rag.occupations import BUSINESS, business_role
 
 
 def requested(text):
@@ -38,7 +38,6 @@ def fill_sizes(db, rows):
 
 
 ROLES = {
-    **BUSINESS,
     "백엔드": r"백엔드|back[- ]?end", "프론트엔드": r"프론트엔드|front[- ]?end",
     "풀스택": r"풀스택|full[- ]?stack", "DBA": r"DBA|데이터베이스\s*관리자",
     "데이터 엔지니어": r"(?:데이터|data)\s*(?:엔지니어|engineer)",
@@ -50,7 +49,7 @@ ROLES = {
 
 
 def group(role):
-    return next((name for name, pattern in ROLES.items() if re.search(pattern, role, re.I)), "기타")
+    return business_role(role) or next((name for name, pattern in ROLES.items() if re.search(pattern, role, re.I)), "기타")
 
 
 SIZE_TERMS = re.compile(r"대기업 계열사·자회사|중소기업|중견기업|대기업|강소기업|벤처기업|외국계|공기업|공공기관")
@@ -65,7 +64,8 @@ def summarize(rows, text, filters):
     role_view = bool(re.search(r"직무\s*별", text))
     role = filters.get("role")
     if not role and not role_view:
-        role = next((name for name in ROLES if name in CERTIFICATE.sub("", text)), None)
+        subject = CERTIFICATE.sub("", text)
+        role = business_role(subject) or next((name for name in ROLES if name in subject), None)
     scope = []
     for key in ("track", "region", "employment"):
         value = filters.get(key)
@@ -77,7 +77,10 @@ def summarize(rows, text, filters):
         rows = [r for r in rows if r["employment_type"] == filters["employment"]]
     if role and role != "전체":
         scope.append(role)
-        rows = [r for r in rows if re.search(ROLES.get(role, re.escape(role)), r["role"], re.I)]
+        if role in BUSINESS:
+            rows = [r for r in rows if business_role(r["role"]) == role]
+        else:
+            rows = [r for r in rows if re.search(ROLES.get(role, re.escape(role)), r["role"], re.I)]
     if not rows:
         return "해당 조건에 맞는 포지션이 없어 통계를 계산할 수 없어요."
     kinds = [k for k, name in (("required","필수"), ("preferred","우대")) if name in text]

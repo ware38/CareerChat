@@ -20,10 +20,15 @@ BUSINESS = {
 
 
 def business_role(title):
+    # 업무 도메인이 직무로 잘못 분류되는 것을 방지한다. 예: 물류 시스템 백엔드 개발자.
+    if re.search(r"백엔드|프론트엔드|풀스택|개발자|프로그래머|데이터\s*엔지니어|"
+                 r"(?:back|front)[ -]?end|software engineer|developer|"
+                 r"(?:회계|물류|인사|영업|재무)\s*(?:시스템|솔루션|프로그램)\s*(?:개발|구축)", title, re.I):
+        return None
     return next((key for key, pattern in BUSINESS.items() if re.search(pattern, title, re.I)), None)
 
 
 def role_match(query, title, normalize):
     if query in BUSINESS:
-        return bool(re.search(BUSINESS[query], title, re.I))
+        return business_role(title) == query
     return normalize(query) in normalize(title)
