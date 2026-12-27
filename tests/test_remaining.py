@@ -24,7 +24,7 @@ class RemainingTest(unittest.TestCase):
 
     def test_contact_boundary_and_conflict(self):
         for text, reason in [("010-0000-0000", "contact"), ("abc@example.com", "contact"),
-                             ("문의처", "boundary")]:
+                             ("담당자 : 채용팀", "boundary")]:
             d = example()
             d["raw_text"] += "\n" + text
             self.assertEqual(inspect_draft(d), reason)

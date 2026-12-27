@@ -15,6 +15,9 @@ MARK = r"[ㆍ•▪●▶✓■□·*]"
 def evidence_lines(body):
     """구조가 명확한 목록의 줄바꿈만 복구하고 근거는 원문 그대로 보존한다."""
     lines = [s.strip() for s in body.splitlines() if s.strip()]
+    if re.fullmatch(r"\s*-\s*[^-\n]*경력[^\n]*년\s*이상[ \t]*\r?\n\([^()\n]+등\)\s*", body):
+        yield body.strip().lstrip("-").strip()
+        return
     bullets = list(re.finditer(r"(?m)^[ \t]*[ㆍ•▪●]", body))
     broken = any(len(s) == 1 and not re.fullmatch(MARK, s)
                  or s.endswith((",", "및", "또는", "("))
@@ -151,6 +154,9 @@ def structured(draft):
     if len(tracks) != 1:
         raise ValueError("단일 경력 조건 미확인")
     career, minimum, maximum = tracks[0]
+    if career == "경력":
+        outside = re.sub(r"경력직(?=\s*(?:채용|모집|\d+\s*명))", "", outside)
+    outside = re.sub(r"이력서\s*\(필수\)|워드파일 필수|증빙서류 제출 필수|신입사원교육", "", outside)
     if (re.search(r"필수|우대|선호|지원자격|자격요건\s*[:：]|경력\s*무관|경력직|경력자", outside)
             or ("신입" in outside and career not in ("신입", "신입·경력"))
             or (career == "신입" and "경력" in outside)):

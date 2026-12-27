@@ -18,6 +18,8 @@ END = (
     r"|benefits|responsibilities|conditions|채용프로세스|모집절차|혜택및복지"
     r"|모집안내|모집인원|지원방법및전형절차는|근무시간|고용형태"
     r"|복지사항|복지및근무환경|근무조건및환경|복지혜택|근무조건및복리후생|채용전형절차"
+    r"|문의처|문의사항|채용문의|접수방법|접수기간|접수기간및방법|지원안내|근무지역|근무장소|급여조건"
+    r"|근무조건및전형절차|근무조건및복지|전형일정|지원전반드시확인해주세요|지원절차|채용과정"
 )
 LABELS = [(kind, re.compile(pattern)) for kind, pattern in
           (("required", REQUIRED), ("preferred", PREFERRED), ("end", END))]
@@ -28,6 +30,7 @@ INLINE = re.compile(r"(?<!\S)(?:자격|우대|필수)\s*(?:요건|조건|사항)
 def label(text):
     key = re.sub(r"[\s■▶◆●※#ㆍ•·:：!\-✔✅]", "", text.casefold())
     key = re.sub(r"^(?:requirements(?=지원자격)|preferred(?=우대사항))", "", key)
+    key = re.sub(r"^\d[.)](?=근무조건|전형절차|지원방법|제출서류)", "", key)
     for kind, pattern in LABELS:
         if pattern.fullmatch(key):
             return kind
@@ -113,7 +116,7 @@ def career_source(raw):
             raw = raw.replace(header + body, header + YEAR.sub(" ", body), 1)
     return re.sub(
         r"(?<!\d)[234]\s*년제(?=\s*(?:대학|대졸|학사|졸업|이상|전문|학위))"
-        r"|(?:대학(?:교)?[ \t]*졸업|대졸)[ \t]*\([ \t]*(?:2,[ \t]*)?[234][ \t]*년(?:이상)?[ \t]*\)"
+        r"|(?:대학(?:교)?[ \t]*졸업|대졸)[ \t]*\([ \t]*(?:2[,·][ \t]*)?[234][ \t]*년(?:제|[ \t]*이상)?[ \t]*\)"
         r"|근무형태[ \t]*[:：][ \t]*계약직[ \t]*\(?[12]년(?!\s*(?:이상|이하|경력|근무\s*경험))", " ", raw)
 
 
