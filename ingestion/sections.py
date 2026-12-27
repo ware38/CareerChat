@@ -117,7 +117,9 @@ def career_issue(raw, job):
             continue
         if req["kind"] != "required" or re.search(r"준하는|상응|대체|또는|\bor\b|학위|졸업|년제", text, re.I):
             return True
-        for num, limit in re.findall(r"(?<!\d)(\d{1,2})\s*년\s*(이상|이하)", text):
+        for num, limit in re.findall(r"(?<![\d.~～-])(\d{1,2})\s*년\s*(이상|이하|↑)", text):
+            if limit == "↑":
+                limit = "이상"
             if limit in found:
                 return True
             found[limit] = int(num)

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from ingestion.crawl import checkpoint, search_queue, exclude_previous
 from ingestion.pipeline import audit, pipeline
+from ingestion.structured import structured
 from ingestion.sections import career_issue, merge_duplicates, restore_preferred, sections
 from ingestion.publish_backend import active_issue, batches
 
@@ -27,6 +28,53 @@ def sample():
 
 
 class PipelineTest(unittest.TestCase):
+    def test_structured_tracks(self):
+        draft, _ = sample()
+        for value, career, years in [
+            ("경력 : 경력무관", "무관", None), ("신입", "신입", None),
+            ("경력 : 경력3년↑", "경력", 3), ("영업 경력 5년 이상", "경력", 5),
+        ]:
+            draft["raw_text"] = f"자격요건\nㆍ{value}\nㆍ엑셀 활용\n우대사항\nㆍSQLD 보유자"
+            data = structured(draft)
+            self.assertEqual(audit(draft, data), [])
+            job, = data["jobs"]
+            self.assertEqual((job["career"], job["experienced_min_years"]), (career, years))
+            self.assertEqual(job["requirements"][1]["keywords"], ["엑셀"])
+            self.assertEqual(job["requirements"][2]["keywords"], ["SQLD"])
+
+    def test_structured_rejects_ambiguous(self):
+        draft, _ = sample()
+        for text in ["신입·경력", "경력 3~5년 이상", "경력 1.5년 이상", "신입\n경력",
+                     "신입\n엑셀 우대", "신입\n우대사항\n근무 조건 및 환경",
+                     "신입\n우대사항\nSQL 필수", "신입\n자격요건\n경력", "신입\n○명"]:
+            draft["raw_text"] = "자격요건\n" + text
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                structured(draft)
+
+    @patch("ingestion.pipeline.bundle")
+    @patch("ingestion.pipeline.analyze")
+    def test_rules_preview_and_limit(self, analyze, bundle):
+        with TemporaryDirectory() as tmp, chdir(tmp):
+            folder = Path.cwd()
+            queue = []
+            for number in ["12345", "12346", "12347"]:
+                draft, _ = sample()
+                draft.update(source_posting_id=number, raw_text="자격요건\n경력무관\nGit 활용")
+                name = f"{number}_abc.json"
+                queue.append(dict(number=number, status="done", files=[name]))
+                checkpoint(folder / name, draft)
+            checkpoint(folder / "queue.json", queue)
+            (folder / "data/processed").mkdir(parents=True)
+            checkpoint(folder / "data/processed/12347_abc.reviewed.json", draft)
+            def run(save):
+                return [r["status"] for r in pipeline(folder, "test_rules", 1, save, structured_only=True)]
+            self.assertEqual(run(False), ["eligible", "eligible", "duplicate"])
+            bundle.assert_not_called()
+            bundle.return_value = ({}, [])
+            self.assertEqual(run(True), ["ready", "waiting", "duplicate"])
+            bundle.assert_called_once()
+            analyze.assert_not_called()
+
     def test_exclude_across_queues(self):
         with TemporaryDirectory() as tmp:
             folders = [Path(tmp) / name for name in ("one", "two")]

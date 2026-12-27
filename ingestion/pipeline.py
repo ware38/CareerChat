@@ -11,6 +11,7 @@ from agent.parser import PostingParseError
 from ingestion.crawl import checkpoint
 from ingestion.index_job import bundle
 from ingestion.parse_job import analyze
+from ingestion.structured import structured
 from ingestion.publish_backend import active_issue, read
 from ingestion.sections import career_issue, sections, merge_duplicates, restore_preferred
 from rag.vectors import client, model_name
@@ -89,7 +90,9 @@ def audit(draft, data, *, approved=False):
     return issues
 
 
-def pipeline(folder, collection, limit, run, roles=()):
+def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False):
+    if structured_only != collection.endswith("_rules"):
+        raise ValueError("--structured-only 전용 배치명은 _rules 로 끝나야 합니다.")
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", collection) or collection in {"backend","entry","demo","p03"}:
         raise ValueError("새 영문 소문자 배치명을 지정하세요.")
     cache = Path("data/private") / collection
@@ -105,7 +108,8 @@ def pipeline(folder, collection, limit, run, roles=()):
     if run:
         checkpoint(origin, source)
         # 중단 시 이전 실행의 검수 목록으로 잘못 적재하지 않도록 한다.
-        checkpoint(manifest, dict(positions=[], count=0, vectors=0))
+        if not structured_only:
+            checkpoint(manifest, dict(positions=[], count=0, vectors=0))
     query = "직무 자격요건 및 우대사항"
     report, accepted, seen = [], [], set()
     attempts = 0
@@ -133,7 +137,8 @@ def pipeline(folder, collection, limit, run, roles=()):
                     row["status"] = "duplicate"
                     continue
                 seen.add(key)
-                if roles and not any(word.casefold() in raw["position"]["role"].casefold() for word in roles):
+                if (roles and not (structured_only and dest.exists())
+                        and not any(word.casefold() in raw["position"]["role"].casefold() for word in roles)):
                     row["status"] = "off_topic"
                     continue
                 issue = active_issue(raw)
@@ -146,10 +151,10 @@ def pipeline(folder, collection, limit, run, roles=()):
                 approved = cache / "approved" / name
                 parsed = approved if approved.is_file() else cache / name
                 failure = cache / (name + ".error")
-                if failure.exists() and not parsed.exists():
+                if not structured_only and failure.exists() and not parsed.exists():
                     row["reason"] = read(failure)
                     continue
-                if not parsed.exists():
+                if not structured_only and not parsed.exists():
                     if not run or attempts >= limit:
                         row["status"] = "waiting"
                         continue
@@ -161,9 +166,11 @@ def pipeline(folder, collection, limit, run, roles=()):
                         checkpoint(failure, str(exc)[:140])
                         raise
                     checkpoint(parsed, result)
-                data = read(parsed)
-                row["manual"] = parsed == approved
-                if not row["manual"] and not dest.exists():
+                data = structured(raw) if structured_only else read(parsed)
+                row["manual"] = not structured_only and parsed == approved
+                if structured_only:
+                    row["requirements"] = len(data["jobs"][0]["requirements"])
+                elif not row["manual"] and not dest.exists():
                     original = len(data["jobs"][0]["requirements"])
                     data = merge_duplicates(data)
                     merged = len(data["jobs"][0]["requirements"])
@@ -182,6 +189,11 @@ def pipeline(folder, collection, limit, run, roles=()):
                 if not run:
                     row["status"] = "eligible"
                     continue
+                if structured_only and not dest.exists():
+                    if attempts >= limit:
+                        row["status"] = "waiting"
+                        continue
+                    attempts += 1
                 if dest.exists() and data != read(dest):
                     raise ValueError("기존 검수본과 다름")
                 vectors, _ = bundle(data, query, model_name(), vector_file)
@@ -196,7 +208,7 @@ def pipeline(folder, collection, limit, run, roles=()):
             except (PostingParseError, ValueError, KeyError, TypeError, OSError) as exc:
                 row["reason"] = str(exc)[:140]
             finally:
-                if run:
+                if run and (not structured_only or len(report) % 100 == 0):
                     checkpoint(cache / "report.json", report)
     checkpoint(cache / ("report.json" if run else "preview.json"), report)
     if run:
@@ -212,8 +224,11 @@ if __name__ == "__main__":
     parser.add_argument("--collection", required=True)
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--structured-only", action="store_true",
+                        help="전용 _rules 배치에서 원문 규칙만 사용. --run은 통과분만 임베딩")
     parser.add_argument("--role", action="append", default=[], help="직무명에 포함할 단어. 여러 번 지정하면 하나 이상 일치")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit은 1 이상")
-    pipeline(args.folder, args.collection, args.limit, args.run, args.role)
+    pipeline(args.folder, args.collection, args.limit, args.run, args.role,
+             structured_only=args.structured_only)
