@@ -1,0 +1,175 @@
+"""API 키 없이 실행: python -m unittest tests.test_roadmap -v"""
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import date
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+
+from agent.certificates import find_certificates, get_schedules, parse_schedule, plan_rounds, related_certificates
+from agent.roadmap import build_roadmap
+
+SOURCE = {"posting_job_id": 101, "company": "예시기업", "role": "데이터 분석"}
+def check(name, result, kind="required", evidence=None):
+    return dict(kind=kind, name=name, evidence=evidence or name, result=result)
+
+
+def analysis(*checks, status="ok", sources=(SOURCE,)):
+    return dict(status=status, answer="분석", sources=list(sources), checks=list(checks), stats=None)
+
+
+class FakeClient:
+    """OpenAI 대신 정한 답을 준다. 답이 예외면 그대로 낸다."""
+    def __init__(self, *answers):
+        self.answers, self.calls, self.responses = list(answers), [], self
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def text(value):
+    return NS(output=[], output_text=value)
+
+
+def offline(data, profile=None):
+    with patch("agent.roadmap._default_client", return_value=None):
+        return build_roadmap(data, profile or {})
+
+
+class RoadmapTest(unittest.TestCase):
+    def setUp(self):  # 테스트에서는 공단 서버에 접속하지 않는다
+        patcher = patch("agent.roadmap.get_schedules", side_effect=lambda name: [{"name": name}])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_명세_예시와_같은_순서(self):
+        out = offline(analysis(check("SQL", "met"), check("Python 프로젝트 경험", "unknown", "preferred")))
+        self.assertEqual(list(out), ["status", "answer", "steps", "certificates"])
+        self.assertEqual(out["steps"], [{"order": 1, "action": "확인", "name": "Python 프로젝트 경험"}])
+        self.assertEqual(out["certificates"], [])
+
+    def test_필수_미충족_우대_미충족_확인_순서(self):
+        out = offline(analysis(check("A", "unknown"), check("B", "unmet", "preferred"), check("C", "unmet")))
+        self.assertEqual([(s["name"], s["action"]) for s in out["steps"]],
+                         [("C", "보완"), ("B", "보완"), ("A", "확인")])
+
+    def test_분석이_실패하면_같은_상태와_빈_배열(self):
+        for status in ("no_data", "error"):
+            out = offline(analysis(status=status, sources=()))
+            self.assertEqual((out["status"], out["steps"], out["certificates"]), (status, [], []))
+
+    def test_포지션이_한_건이_아니거나_요건이_없으면_no_data(self):
+        self.assertEqual(offline(analysis())["status"], "no_data")
+        self.assertEqual(offline(analysis(check("A", "unmet"), sources=(SOURCE, SOURCE)))["status"], "no_data")
+
+    def test_모두_충족이면_빈_계획(self):
+        out = offline(analysis(check("SQL", "met")))
+        self.assertEqual((out["status"], out["steps"]), ("ok", []))
+
+    def test_가진_자격증은_추천하지_않는다(self):
+        data = analysis(check("SQL", "unmet"), check("정보처리기사", "unmet", "preferred"))
+        self.assertEqual([c["name"] for c in offline(data)["certificates"]], ["정보처리기사", "SQLD"])
+        self.assertEqual([c["name"] for c in offline(data, {"certificates": ["SQLD"]})["certificates"]],
+                         ["정보처리기사"])
+
+    def test_조언에_날짜가_있으면_쓰지_않는다(self):
+        data = analysis(check("Java", "unmet"))
+        self.assertEqual(build_roadmap(data, {}, client=FakeClient(text("1. Java: 과제")))["answer"], "1. Java: 과제")
+        self.assertNotIn("3월", build_roadmap(data, {}, client=FakeClient(text("3월 2일 시험")))["answer"])
+
+    def test_모델_장애에도_순서는_나온다(self):
+        with redirect_stdout(StringIO()):
+            out = build_roadmap(analysis(check("Java", "unmet")), {}, client=FakeClient(OSError()))
+        self.assertEqual((out["status"], len(out["steps"])), ("ok", 1))
+
+
+# 2026-12-27에 공단 MCP가 실제로 돌려준 표
+REAL = """# 정보처리기사 (종목코드 1320 · 기사 · 정보통신) — 2026년 시험일정
+(종목명/계열명 기준으로 관련 회차를 골라냈습니다)
+
+| 회차 | 필기접수 | 필기시험 | 필기발표 | 실기(면접)접수 | 실기(면접)시험 | 최종발표 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 2026-05-03 ~ 2026-05-04 | 2026-05-09 ~ 2026-05-29 | 2026-06-10 | 2026-06-22 ~ 2026-07-13 | 2026-07-18 ~ 2026-08-05 | 2026-09-04 |
+| 2 | 2026-04-20 ~ 2026-04-23 | 2026-05-09 ~ 2026-05-29 | 2026-06-10 | 2026-06-22 ~ 2026-07-13 | 2026-07-18 ~ 2026-08-05 | 2026-09-04 |
+| 1 | 2026-01-24 ~ 2026-01-25 | 2026-01-30 ~ 2026-03-03 | 2026-03-11 | 2026-03-23 ~ 2026-04-13 | 2026-04-18 ~ 2026-05-06 | 2026-06-05 |
+| 1 | 2026-01-12 ~ 2026-01-15 | 2026-01-30 ~ 2026-03-03 | 2026-03-11 | 2026-03-23 ~ 2026-04-13 | 2026-04-18 ~ 2026-05-06 | 2026-06-05 |
+"""
+
+
+# 2027년을 물었을 때의 실제 답. 141회는 기사가 아니라 기술사 회차다.
+OTHER_GRADE = """# 정보처리기사 (종목코드 1320 · 기사 · 정보통신) — 2027년 시험일정
+이 종목만의 개별 일정은 없고, 국가기술자격 전체 회차 일정이 적용됩니다. 아래에서 '기사' 회차를 확인하세요.
+
+| 회차 | 필기접수 | 필기시험 | 필기발표 | 실기(면접)접수 | 실기(면접)시험 | 최종발표 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 141 | 2027-01-24 ~ 2027-01-25 | 2027-01-30 | 2027-03-17 | - | - | - |
+| 141 | 2027-01-05 ~ 2027-01-08 | 2027-01-30 | 2027-03-17 | - | - | - |
+"""
+
+
+def look(today, *texts, plan=lambda name: []):
+    return get_schedules("정보처리기사", today, fetch=lambda *_: texts or [REAL], plan=plan)
+
+
+class CertificateTest(unittest.TestCase):
+    def test_이름_찾기(self):
+        self.assertEqual(find_certificates("정보처리산업기사 또는 sqld 소지자"), ["정보처리산업기사", "SQLD"])
+        self.assertEqual(related_certificates("MySQL 운영"), [])
+
+    def test_회차마다_정기접수_한_건(self):
+        rows = look(date(2026, 1, 2))
+        self.assertEqual([(r["registration_start"], r["registration_end"], r["exam_date"]) for r in rows],
+                         [("2026-01-12", "2026-01-15", "2026-01-30"), ("2026-04-20", "2026-04-23", "2026-05-09")])
+        self.assertEqual(list(rows[0]), ["name", "exam_code", "registration_start", "registration_end",
+                                         "exam_date", "source_url"])
+        self.assertEqual(rows[0]["exam_code"], "1320")
+
+    def test_정기접수가_끝났으면_남은_추가접수(self):
+        self.assertEqual(look(date(2026, 1, 20))[0]["registration_start"], "2026-01-24")
+
+    def test_지난_시험만_있으면_미확인(self):
+        self.assertEqual([r["exam_date"] for r in look(date(2026, 12, 27))], [None])
+
+    def test_다른_종목이나_연도가_어긋난_자료는_쓰지_않는다(self):
+        self.assertEqual(parse_schedule("정보처리산업기사", REAL), [])
+        self.assertEqual(parse_schedule("정보처리기사", REAL.replace("2026년", "2027년")), [])
+
+    def test_기술사_회차를_기사_일정으로_쓰지_않는다(self):
+        self.assertIsNone(look(date(2026, 12, 27), REAL, OTHER_GRADE)[0]["exam_date"])
+
+    def test_공고_일정은_사람이_확인한_뒤에만_쓴다(self):
+        data = json.loads((Path(__file__).parents[1] / "agent/exam_plan_2027.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "plan.json"
+            for verified, expected in ((False, [None]), (True, ["2027-02-12", "2027-05-07", "2027-08-13"])):
+                path.write_text(json.dumps(dict(data, verified=verified)), encoding="utf-8")
+                rows = look(date(2026, 12, 27), REAL, OTHER_GRADE, plan=lambda name: plan_rounds(name, path))
+                self.assertEqual([r["exam_date"] for r in rows], expected)
+            self.assertEqual(plan_rounds("물류관리사", path), [])
+
+    def test_다른_기관_시험도_공고에_있으면_일정을_보여준다(self):
+        rows = get_schedules("빅데이터분석기사", date(2026, 12, 27), fetch=lambda *_: self.fail("조회하면 안 된다"))
+        self.assertEqual([r["exam_date"] for r in rows], ["2027-04-10", "2027-09-04"])
+        self.assertIn("moel.go.kr", rows[0]["source_url"])
+
+    def test_조회_실패와_안내문은_미확인(self):
+        def broken(*_):
+            raise OSError
+        with redirect_stdout(StringIO()):
+            self.assertIsNone(get_schedules("정보처리기사", fetch=broken, plan=lambda name: [])[0]["exam_date"])
+        self.assertIsNone(look(date(2026, 1, 2), "일정이 없습니다.")[0]["exam_date"])
+
+    def test_공단_시험이_아니면_공식_링크만(self):
+        rows = get_schedules("SQLD", fetch=lambda *_: self.fail("조회하면 안 된다"))
+        self.assertEqual((rows[0]["exam_date"], rows[0]["source_url"]), (None, "https://www.dataq.or.kr"))
+
+
+if __name__ == "__main__":
+    unittest.main()

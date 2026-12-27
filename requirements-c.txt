@@ -1,0 +1,4 @@
+openai>=2
+python-dotenv>=1,<2
+streamlit>=1.52,<2
+mcp>=2,<3
