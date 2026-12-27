@@ -11,10 +11,10 @@ from agent.parser import PostingParseError
 from ingestion.crawl import checkpoint
 from ingestion.index_job import bundle
 from ingestion.parse_job import analyze
-from ingestion.structured import structured
+from ingestion.structured import structured, verified_track
 from ingestion.publish_backend import active_issue, read
 from ingestion.sections import career_issue, sections, merge_duplicates, restore_preferred
-from rag.vectors import client, model_name
+from rag.vectors import client, embed, evidence_texts, model_name
 from schemas.posting_extraction import Job
 
 
@@ -85,9 +85,54 @@ def audit(draft, data, *, approved=False):
         issues.append("구역 밖의 근거 또는 잘못된 분류")
     if "required" not in kinds or ("우대" in raw and "preferred" not in kinds):
         issues.append("조건 구역 경계 불명확")
-    if career_issue(raw, job) or re.search(r"신입\s*[/·]\s*경력", raw):
+    if (career_issue(raw, job) or re.search(r"신입\s*[/·]\s*경력", raw)) and not verified_track(raw, job):
         issues.append("경력 범위 또는 전형별 조건 확인")
     return issues
+
+
+QUERY = "직무 자격요건 및 우대사항"
+
+
+def batch_rules(folder, collection, limit):
+    """무료 검증을 먼저 수행하고 통과한 신규 포지션만 묶어서 캐시한다."""
+    preview = pipeline(folder, collection, limit, False, structured_only=True)
+    cache = Path("data/private") / collection
+    pending = []
+    model = model_name()
+    for row in preview:
+        if row["status"] != "eligible":
+            continue
+        target = cache / (Path(row["file"]).stem + ".reviewed.json")
+        if (Path("data/processed") / target.name).exists():
+            continue
+        raw = read(folder / row["file"])
+        data = structured(raw)
+        if active_issue(raw) or audit(raw, data):
+            raise ValueError("사전 검사 후 원본이 변경됐습니다.")
+        pending.append((target, data))
+        if len(pending) >= limit:
+            break
+    if pending:
+        with client() as api:
+            query_vector = None
+            for start in range(0, len(pending), 10):
+                group = [(path, d) for path, d in pending[start:start+10] if not path.exists()]
+                if not group:
+                    continue
+                texts = list(dict.fromkeys(t for _, d in group for t in evidence_texts(d).values()))
+                vectors = {}
+                if query_vector is None:
+                    texts.append(QUERY)
+                for i in range(0, len(texts), 96):
+                    chunk = texts[i:i+96]
+                    vectors.update(zip(chunk, embed(chunk, model, api), strict=True))
+                if query_vector is None:
+                    query_vector = vectors[QUERY]
+                vectors[QUERY] = query_vector
+                for path, data in group:
+                    bundle(data, QUERY, model, path, precomputed=vectors)
+                print(collection, "임베딩 캐시", start+len(group), "/", len(pending), flush=True)
+    return pipeline(folder, collection, limit, True, structured_only=True)
 
 
 def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False):
@@ -110,7 +155,7 @@ def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False)
         # 중단 시 이전 실행의 검수 목록으로 잘못 적재하지 않도록 한다.
         if not structured_only:
             checkpoint(manifest, dict(positions=[], count=0, vectors=0))
-    query = "직무 자격요건 및 우대사항"
+    query = QUERY
     report, accepted, seen = [], [], set()
     attempts = 0
     for item in queue:
@@ -230,5 +275,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit은 1 이상")
-    pipeline(args.folder, args.collection, args.limit, args.run, args.role,
-             structured_only=args.structured_only)
+    if args.run and args.structured_only and not args.role:
+        batch_rules(args.folder, args.collection, args.limit)
+    else:
+        pipeline(args.folder, args.collection, args.limit, args.run, args.role,
+                 structured_only=args.structured_only)

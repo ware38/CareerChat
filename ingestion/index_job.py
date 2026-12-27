@@ -12,19 +12,23 @@ from openai import APIError
 from database.connection import connect, run
 from ingestion.load import save_posting
 from rag.jobs import _rank, _rows, get_job_detail
-from rag.vectors import client, embed, model_name, prepare_vectors
+from rag.vectors import client, embed, evidence_texts, model_name, prepare_vectors
 
 
-def bundle(data, query, model, cache):
+def bundle(data, query, model, cache, *, precomputed=None):
     digest = hashlib.sha256(json.dumps([data, query, model], sort_keys=True).encode()).hexdigest()
     if cache.is_file():
         obj = json.loads(cache.read_text(encoding="utf-8"))
         if obj["digest"] != digest:
             raise ValueError("입력, 질문 또는 모델이 변경됐습니다. 새 파일명으로 실행하세요.")
     else:
-        with client() as api:
-            vectors = prepare_vectors(data, api, model)
-            q = embed([query], model, api)[0]
+        if precomputed is None:
+            with client() as api:
+                vectors = prepare_vectors(data, api, model)
+                q = embed([query], model, api)[0]
+        else:
+            vectors = {ev: precomputed[t] for ev, t in evidence_texts(data).items()}
+            q = precomputed[query]
         obj = dict(digest=digest, vectors=vectors, query_vector=q)
         with cache.open("x", encoding="utf-8") as f:
             json.dump(obj, f, allow_nan=False)

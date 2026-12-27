@@ -21,7 +21,7 @@ def embed(texts, model, api):
     return vectors
 
 
-def prepare_vectors(data, api, model):
+def evidence_texts(data):
     grouped = {}
     for job in data["jobs"]:
         for req in job["requirements"]:
@@ -31,8 +31,12 @@ def prepare_vectors(data, api, model):
             label = "필수" if req["kind"] == "required" else "우대"
             context = f"{job['role']} / {req['applies_to']} / {label} / {req['name']}"
             grouped.setdefault(evidence, set()).add(context)
-    texts = ["\n".join(sorted(labels) + [e]) for e, labels in grouped.items()]
-    return dict(zip(grouped, embed(texts, model, api), strict=True))
+    return {e: "\n".join(sorted(labels) + [e]) for e, labels in grouped.items()}
+
+
+def prepare_vectors(data, api, model):
+    texts = evidence_texts(data)
+    return dict(zip(texts, embed(list(texts.values()), model, api), strict=True))
 
 
 def query_vector(query):

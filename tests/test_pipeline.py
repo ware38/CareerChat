@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from ingestion.crawl import checkpoint, search_queue, exclude_previous
-from ingestion.pipeline import audit, pipeline
+from ingestion.pipeline import audit, batch_rules, pipeline
 from ingestion.structured import structured
 from ingestion.sections import career_issue, merge_duplicates, restore_preferred, sections
 from ingestion.publish_backend import active_issue, batches
@@ -28,6 +28,32 @@ def sample():
 
 
 class PipelineTest(unittest.TestCase):
+    @patch("ingestion.pipeline.client")
+    @patch("ingestion.pipeline.embed")
+    def test_batched_rules_reuse(self, embed, client):
+        import json
+        def vectors(texts, model, api):
+            return [[float(i+1)] + [0.] * 1535 for i in range(len(texts))]
+        embed.side_effect = vectors
+        with TemporaryDirectory() as tmp, chdir(tmp):
+            folder = Path.cwd()
+            queue = []
+            for number in ["12345", "12346"]:
+                draft, _ = sample()
+                draft.update(source_posting_id=number, raw_text="자격요건\n신입·경력\nGit 활용")
+                name = f"{number}_abc.json"
+                checkpoint(folder / name, draft)
+                queue.append(dict(number=number, status="done", files=[name]))
+            checkpoint(folder / "queue.json", queue)
+            for _ in range(2):
+                result = batch_rules(folder, "demo_rules", 2)
+                self.assertEqual([row["status"] for row in result], ["ready", "ready"])
+            embed.assert_called_once()
+            self.assertEqual(len(embed.call_args.args[0]), 3)
+            obj = json.loads(Path("data/private/demo_rules/12346_abc.reviewed.json").read_text())
+            self.assertEqual(obj["vectors"]["Git 활용"][0], 2.)
+            self.assertEqual(obj["query_vector"][0], 3.)
+
     def test_structured_tracks(self):
         draft, _ = sample()
         for value, career, years in [
@@ -44,12 +70,36 @@ class PipelineTest(unittest.TestCase):
 
     def test_structured_rejects_ambiguous(self):
         draft, _ = sample()
-        for text in ["신입·경력", "경력 3~5년 이상", "경력 1.5년 이상", "신입\n경력",
+        for text in ["신입·경력2년↑", "경력 3~5년 이상", "경력 1.5년 이상", "신입\n경력",
+                     "경력 5~2년", "경력 3년 미만", "신입/경력 3년↑\nSQL 5년 이상",
+                     "신입/경력\n경력자만 지원", "경력무관\n신입/경력",
                      "신입\n엑셀 우대", "신입\n우대사항\n근무 조건 및 환경",
                      "신입\n우대사항\nSQL 필수", "신입\n자격요건\n경력", "신입\n○명"]:
             draft["raw_text"] = "자격요건\n" + text
             with self.subTest(text=text), self.assertRaises(ValueError):
                 structured(draft)
+
+    def test_explicit_bounds_and_mixed_scope(self):
+        draft, _ = sample()
+        for text, career, lo, hi, scope in [
+            ("신입·경력", "신입·경력", None, None, "공통"),
+            ("경력 : 신입/경력 2년↑", "신입·경력", 2, None, "경력"),
+            ("신입 또는 경력(3~5년)", "신입·경력", 3, 5, "경력"),
+            ("개발 경력 3년 이상 ~ 7년 이하", "경력", 3, 7, "공통"),
+            ("경력 : 1~3년", "경력", 1, 3, "공통"),
+            ("경력 3년 이하", "경력", None, 3, "공통"),
+        ]:
+            with self.subTest(text=text):
+                draft["raw_text"] = f"자격요건\nㆍ{text}\nㆍSQL 활용\n우대사항\nㆍGit 사용"
+                data = structured(draft)
+                job, = data["jobs"]
+                self.assertEqual(audit(draft, data), [])
+                self.assertEqual((job["career"], job["experienced_min_years"],
+                                  job["experienced_max_years"]), (career, lo, hi))
+                req = job["requirements"][0]
+                self.assertEqual((req["applies_to"], req["evidence"]), (scope, text))
+                job["experienced_max_years"] = 99
+                self.assertTrue(audit(draft, data))
 
     @patch("ingestion.pipeline.bundle")
     @patch("ingestion.pipeline.analyze")
