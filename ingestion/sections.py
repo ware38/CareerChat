@@ -121,6 +121,15 @@ def career_source(raw):
         r"|근무형태[ \t]*[:：][ \t]*계약직[ \t]*\(?[12]년(?!\s*(?:이상|이하|경력|근무\s*경험))", " ", raw)
 
 
+def shared_years(text):
+    """두 업종에 동일한 직무와 연차 하한이 붙는 형식만 허용한다."""
+    sector = r"(?:의료기기|헬스케어|바이오|제약|식품|화장품|유통|물류|제조|금융|보험|IT|정보보안)"
+    match = re.fullmatch(
+        rf"{sector}\s+또는\s+{sector}\s+(?:해외영업|영업|마케팅|개발|관련|실무)\s*경력\s*([1-9]\d?)\s*년\s*이상",
+        text.strip())
+    return int(match[1]) if match else None
+
+
 def career_issue(raw, job):
     """단일 경력 전형의 명확한 하한·상한이 원문과 모두 일치하는 경우만 허용한다."""
     raw = career_source(raw)
@@ -136,7 +145,8 @@ def career_issue(raw, job):
             continue
         if not YEAR.search(text):
             continue
-        if req["kind"] != "required" or re.search(r"준하는|상응|대체|또는|\bor\b|학위|졸업|년제", text, re.I):
+        if req["kind"] != "required" or (not shared_years(text) and re.search(
+                r"준하는|상응|대체|또는|\bor\b|학위|졸업|년제", text, re.I)):
             return True
         for num, limit in re.findall(r"(?<![\d.~～-])(\d{1,2})\s*년\s*(이상|이하|↑)", text):
             if limit == "↑":

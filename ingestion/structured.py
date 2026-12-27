@@ -2,7 +2,7 @@
 import re
 
 from ingestion.jobkorea import to_posting
-from ingestion.sections import TECH, YEAR, career_source, sections
+from ingestion.sections import TECH, YEAR, career_source, sections, shared_years
 from rag.profile import CERTIFICATE, TECH as PROFILE_TECH
 
 
@@ -73,7 +73,7 @@ def explicit_track(text):
         upper = re.fullmatch(NUMBER + r"년(?:이하|↓)(?:이신분|인분)?", suffix)
         if upper:
             return "경력", None, int(upper[1])
-    span = re.fullmatch(RANGE, suffix)
+    span = re.fullmatch(RANGE + r"(?:[,，]학력무관)?", suffix)
     if span and int(span[1]) <= int(span[2]):
         return ("신입·경력" if mixed else "경력"), int(span[1]), int(span[2])
 
@@ -92,6 +92,8 @@ def verified_track(raw, job):
     if not re.search(r"(?m)^[ \tㆍ•▪●-]*" + re.escape(ev) + r"[ \t\r]*$", raw):
         return False
     other = career_source(raw.replace(ev, "", 1))
+    # 정규직 채용 인원 뒤에 명시한 수습기간은 지원자의 경력 기간이 아니다.
+    other = re.sub(r"(?m)^[ \t]*정규직\s*\d+명[ \t]*\(수습[ \t]*\d{1,2}개월\)", "", other)
     if YEAR.search(other) or re.search(r"\d+\s*개월|신입\s*(?:만|전용|불가)|경력\s*(?:만|필수|무관)", other):
         return False
     if expected[0] == "경력":
@@ -102,6 +104,9 @@ def verified_track(raw, job):
 
 
 def track(text):
+    minimum = shared_years(text)
+    if minimum:
+        return "경력", minimum, None
     explicit = explicit_track(text)
     if explicit:
         return explicit
