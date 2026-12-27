@@ -19,6 +19,10 @@ def evidence_lines(body):
     broken = any(len(s) == 1 and not re.fullmatch(MARK, s)
                  or s.endswith((",", "및", "또는", "("))
                  or s in ("경력 :", "학력 :", "경력:", "학력:") for s in lines)
+    if re.search(r"경력[ \t]*\r?\n[ \t]*무관[ \t]*(?:\r?\n|$)", body):
+        if not bullets or body[:bullets[0].start()].strip():
+            raise ValueError("경력무관 줄바꿈 확인")
+        broken = True
     if bullets and not body[:bullets[0].start()].strip() and broken:
         for i, marker in enumerate(bullets):
             end = bullets[i+1].start() if i+1 < len(bullets) else len(body)
