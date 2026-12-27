@@ -39,6 +39,28 @@ class NightTests(unittest.TestCase):
         self.assertEqual(read(self.root/"raw/it_priority/queue.json")[0]["files"], ["1_b.json"])
 
     @patch("ingestion.night.process")
+    @patch("ingestion.night.ScaleClient")
+    def test_extend_exhausted_keywords(self, client, process):
+        previous = self.root / "raw/old"
+        previous.mkdir()
+        checkpoint(previous / "searches.json", {"무역관리": []})
+        checkpoint(self.folder / "searches.json", {"재무팀": []})
+        with patch.object(night, "KEYWORDS", ()), patch.object(night, "ROLES", ()):
+            words = list(night.keywords())
+        self.assertNotIn("무역관리", words)
+        self.assertEqual(words[0], "재무팀")
+        client.return_value.search.return_value = '<a href="/Recruit/GI_Read/1">A</a>'
+        def collect(client, folder, items, limit):
+            self.assertEqual(len(items), 1)
+            items[0].update(status="done", files=[self.make("a", "경영기획")])
+            checkpoint(folder / "queue.json", items)
+        process.side_effect = collect
+        with patch.object(night, "keywords", return_value=words[:2]):
+            night.run(1)
+        client.return_value.search.assert_called_once_with("경영기획팀")
+        self.assertEqual(len(night.inventory(self.root)), 1)
+
+    @patch("ingestion.night.process")
     def test_stop_on_target_and_resume(self, process):
         path = self.folder / "queue.json"
         checkpoint(path, [dict(status="pending",number=str(i),requested=[]) for i in (1,2)])

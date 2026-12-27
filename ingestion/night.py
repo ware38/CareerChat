@@ -29,12 +29,28 @@ ROLES = (
 )
 
 
+EXTRA_ROLES = (
+    "재무팀", "경영기획팀", "무역관리", "생산계획", "공기업 신입", "자금관리",
+    "전략기획", "수출입관리", "공정관리", "인사팀", "공공기관 사무", "재무관리",
+    "예산관리", "해외무역", "생산관리팀", "품질보증팀", "공공기관 행정", "재무기획",
+    "사업기획", "수출관리", "생산운영", "인사관리", "공공기관 연구원", "자금팀",
+    "사업전략", "수입관리", "공정기술", "인사기획", "공기업 인턴", "재무분석",
+    "경영관리", "통관", "생산기획", "구매팀", "공공기관 체험형", "재경팀",
+    "경영전략", "무역영어", "자재구매", "품질경영", "공공기관 전산직", "FP&A",
+    "관리회계", "무역사무원", "SCM 기획", "총무팀", "연구행정", "자금운용",
+    "재무회계팀", "경영분석", "포워딩", "구매기획", "인사운영", "품질검사",
+)
+
+
 def keywords():
     previous = {key for path in FOLDER.parent.glob("*/searches.json") if path.parent != FOLDER
                 for key in read(path)}
     terms = [*KEYWORDS, *(f"{role} {suffix}" for suffix in (
         "신입", "인턴", "대기업", "중견기업", "경력무관", "정규직", "채용", "서울",
         "경기", "부산", "대전", "울산", "대구", "인천", "세종") for role in ROLES)]
+    terms.extend(f"{role} {suffix}".strip() for suffix in (
+        "", "신입", "인턴", "경력무관", "중견기업", "대기업", "정규직",
+        "서울", "경기", "부산", "대전", "울산") for role in EXTRA_ROLES)
     return (k for k in dict.fromkeys(terms) if k not in previous)
 
 
@@ -120,7 +136,7 @@ def run(target):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", type=int, default=2000)
+    parser.add_argument("--target", type=int, default=4000)
     parser.add_argument("--status", action="store_true")
     args = parser.parse_args()
     FOLDER.mkdir(parents=True, exist_ok=True)
