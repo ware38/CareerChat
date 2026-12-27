@@ -4,7 +4,7 @@ import re
 
 BUSINESS = {
     "마케팅": r"마케팅|마케터|marketing|marketer",
-    "영업": r"영업|세일즈|(?<![a-z])sales(?![a-z])",
+    "영업": r"영업(?!소|시간|일)|세일즈|(?<![a-z])sales(?![a-z])",
     "회계": r"회계|경리|세무|accounting",
     "재무": r"재무|자금관리|finance",
     "인사": r"인사(?!시스템|말)|채용담당|리크루터|recruiter|(?<![a-z])HR(?:M|D|BP)?(?![a-z])",
@@ -28,7 +28,20 @@ def business_role(title):
     return next((key for key, pattern in BUSINESS.items() if re.search(pattern, title, re.I)), None)
 
 
+SPECIALTIES = {
+    "해외영업": r"해외\s*영업|(?:global|overseas|international)\s+sales\b",
+    "보안 엔지니어": r"보안\s*엔지니어|security\s+engineer\b",
+    "클라우드 엔지니어": r"클라우드\s*엔지니어|cloud\s+engineer\b",
+}
+
+
 def role_match(query, title, normalize):
+    if query in SPECIALTIES:
+        if re.search(SPECIALTIES[query], title, re.I):
+            return True
+        if query == "보안 엔지니어":
+            return bool(re.search(r"보안.*엔지니어", title) and not re.search("영업|경비", title))
+        return False
     if query in BUSINESS:
         return business_role(title) == query
     return normalize(query) in normalize(title)

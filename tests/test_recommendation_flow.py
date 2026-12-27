@@ -15,6 +15,39 @@ def job(i, title, *requirements, area="서울", career="신입·경력"):
 
 
 class RecommendationFlow(unittest.TestCase):
+    @patch("rag.conversation.candidates")
+    def test_security_engineer_is_not_guard_or_sales(self, read):
+        read.return_value = [job(1, "건물보안원", req("신입")),
+                             job(2, "보안솔루션 엔지니어", req("Linux 운영", "Linux")),
+                             job(3, "보안 기술영업", req("정보보안기사"))]
+        chat = Conversation("supabase")
+        reply = chat.ask("정보보안기사 있어. 신입 보안 엔지니어 추천", online=False)
+        self.assertEqual([s["id"] for s in reply["sources"]], [2])
+        self.assertEqual(chat.profile["certificates"], ["정보보안기사"])
+
+    @patch("rag.conversation.candidates")
+    def test_specialty_fallback_requires_title_and_evidence(self, read):
+        read.return_value = [job(1, "데이터 분석가", req("AWS 사용", "AWS")),
+                             job(2, "DevOps 엔지니어", req("AWS 경험", "AWS")),
+                             job(3, "클라우드 SA", req("신입"))]
+        chat = Conversation("supabase")
+        reply = chat.ask("AWS 보유 중이야. 클라우드 엔지니어 경력 3년 추천", online=False)
+        self.assertEqual([s["id"] for s in reply["sources"]], [2])
+        self.assertIn("related_kind", reply["sources"][0])
+        self.assertEqual(chat.profile["skills"], ["AWS"])
+        self.assertFalse(chat.ask("클라우드 엔지니어만 추천", online=False)["sources"])
+
+    @patch("rag.conversation.candidates")
+    def test_overseas_sales_preserves_profile(self, read):
+        read.return_value = [job(1, "영업소 행정사원", req("해외 거래처")),
+                             job(2, "무역 사무", req("해외 거래처 응대")),
+                             job(3, "국내영업", req("신입"))]
+        chat = Conversation("supabase")
+        reply = chat.ask("무역영어 1급 있어. 해외영업 신입 추천", online=False)
+        self.assertEqual([s["id"] for s in reply["sources"]], [2])
+        self.assertNotIn("영업", chat.skills)
+        self.assertFalse(chat.ask("해외영업만 추천", online=False)["sources"])
+
     def test_major_and_missing_evidence(self):
         profile = dict(skills=["SQL"], certificates=["SQLD"], major="소프트웨어", career="신입")
         ranked = recommend([

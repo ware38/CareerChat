@@ -46,15 +46,27 @@ DB_TERMS = re.compile(
     r"|데이터베이스|(?:SQL|쿼리)\s*(?:튜닝|최적화|성능)", re.I)
 
 
+RELATED = {
+    "클라우드엔지니어": (r"클라우드|인프라|시스템\s*엔지니어|DevOps|SRE|cloud",
+                    r"클라우드|(?<![a-z])(?:AWS|Azure|GCP|cloud)(?![a-z])"),
+    "해외영업": (r"영업(?!소|시간|일)|무역|수출|sales", r"해외\s*(?:영업|거래처|고객|시장|바이어)|수출\s*영업"),
+}
+
+
 def related_data_jobs(ranked, role):
     """이미 지원 조건을 통과한 공고에서 관련 근거가 가장 강한 세 건만 제시한다."""
     roles = set(role.split("|"))
-    if not roles.intersection(("dba", "데이터엔지니어", "데이터분석")):
+    if role in RELATED:
+        title_pattern, evidence_pattern = RELATED[role]
+        ranked = [row for row in ranked if re.search(title_pattern, row["role"], re.I)]
+        pattern = re.compile(evidence_pattern, re.I)
+    elif roles.intersection(("dba", "데이터엔지니어", "데이터분석")):
+        pattern = DB_TERMS if roles == {"dba"} else DATA_TERMS
+    else:
         return []
-    pattern = DB_TERMS if roles == {"dba"} else DATA_TERMS
     choices = []
     for row in ranked:
-        if business_role(row["role"]) and "데이터분석" not in roles:
+        if role != "해외영업" and business_role(row["role"]) and "데이터분석" not in roles:
             continue
         def relevance(req):
             evidence = req["evidence"]
