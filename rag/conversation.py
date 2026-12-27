@@ -4,9 +4,11 @@ import re
 from dataclasses import dataclass, field
 
 from openai import OpenAIError
+from psycopg import Error as DatabaseError
 
 from rag.models import client, setting
-from rag.profile import CERTIFICATE, describe, skill_key, snapshot, update
+from rag.profile import CERTIFICATE, TECH, describe, skill_key, snapshot, update
+from rag.skill_evidence import search_skill_evidence
 from rag.recommend import candidates, presets, recommend, related_data_jobs
 from rag.vectors import embed, model_name
 from rag import statistics
@@ -144,6 +146,53 @@ def role_key(role):
     return re.sub(r"(?:백엔드)+(?:개발자?|엔지니어|developer|engineer)?", "백엔드", value)
 
 
+def reference_role(text, last_role):
+    plan = offline_plan(text)
+    if any(k in plan for k in ("numbers", "region", "track", "employment", "priority")):
+        return None
+    if re.search(r"추천|비교|(?<!경영)지원|합격|적합|판정|내가|내\s*스펙|보유|있는데|(?:이|그|저|선택한)\s*공고|해당|일정|로드맵|찾아줘|공고\s*보여", text):
+        return None
+    if not re.search(r"역량|스킬|기술\s*스택|자격증|필요한\s*기술|우대사항|무엇을\s*준비|뭘\s*준비", text):
+        return None
+    role = plan.get("role")
+    if not role and re.fullmatch(r"(?:그럼\s*)?(?:자격증|우대사항|기술\s*스택|역량)(?:은|는)?[?？! ]*", text):
+        role = last_role
+    return role if role != "전체" else None
+
+
+def reference_reply(text, role):
+    cert = "자격증" in text
+    terms = {skill_key(t) for t in TECH.findall(text) + CERTIFICATE.findall(text)}
+    query = role + " " + ("자격증 자격 보유" if cert else "직무 역량 기술 경험") + " " + " ".join(sorted(terms))
+    rows = search_skill_evidence(query, limit=20)
+    examples, seen = [], set()
+    for row in rows:
+        if row["grade"] != "B" or not role_match(role, row["role"], role_key):
+            continue
+        for item in row["excerpts"]:
+            quote = item["evidence"]
+            if cert and not (CERTIFICATE.search(quote) or re.search("자격증|자격사", quote)):
+                continue
+            if "우대" in text and "필수" not in text and item["kind"] != "preferred":
+                continue
+            if "필수" in text and "우대" not in text and item["kind"] != "required":
+                continue
+            if terms and not terms.issubset({skill_key(t) for t in TECH.findall(quote) + CERTIFICATE.findall(quote)}):
+                continue
+            if quote in seen:
+                continue
+            examples.append(dict(title=row["role"], url=row["source_url"], evidence=quote,
+                                 header=item["header"], grade="B"))
+            seen.add(quote)
+            break
+        if len(examples) == 3:
+            break
+    if examples:
+        topic = "자격증" if cert else "역량"
+        return dict(answer=f"{role} 공고에서 {topic} 관련 문구를 골랐어요. 각 공고의 일부만 발췌했으니 지원 전에는 원문에서 전체 조건을 확인해 주세요.",
+                    sources=examples, detail=True, mode="직무 참고 자료 · B등급")
+
+
 def evidence_answer(text, rows, detail, skills):
     """같은 기술의 필수·우대 문구가 다를 때 원문으로 구분한다."""
     if not rows or (detail and len(rows) != 1):
@@ -238,6 +287,7 @@ class Conversation:
     topic: str = ""
     vectors: dict = field(default_factory=dict)
     exact_role: bool = False
+    reference_topic: str = ""
 
     @property
     def profile(self):
@@ -356,11 +406,25 @@ class Conversation:
         if text in ("안녕","안녕하세요","안녕하세요!","안녕!","도움말"):
             return {"answer":"안녕하세요! 원하는 일이나 보유 기술을 알려 주세요. 공고에서 관련 조건을 찾아 함께 살펴볼게요.","sources":[],"mode":"안내"}
         mode = "공고 검색"
+        last_reference = self.reference_topic
+        self.reference_topic = ""
         if statistics.requested(text):
             filters = offline_plan(text)
             rows = candidates(filters.get("track"), self.source, sizes=statistics.by_size(text))
             return dict(answer=statistics.summarize(rows, text, filters), sources=[],
                         detail=False, mode="공고 통계 · 현재 질문 기준")
+        if self.source == "supabase" and online and setting("OPENAI_API_KEY"):
+            role = reference_role(text, last_reference)
+            if role:
+                if progress:
+                    progress("직무별 공고에서 원문을 찾고 있어요…")
+                try:
+                    reply = reference_reply(text, role)
+                except (DatabaseError, OpenAIError, ValueError, KeyError):
+                    reply = None
+                if reply:
+                    self.reference_topic = role
+                    return reply
         before = self.profile
         update(self.facts, text)
         edited = before != self.profile and re.search("정정|빼줘|삭제해|수정해|추가해", text)

@@ -72,7 +72,10 @@ def response(reply):
             title = escape(item["title"])
             if urlsplit(link).scheme in ("https","http"):
                 title = f'<a target="_blank" rel="noopener noreferrer" href="{escape(link)}">{title} ↗</a>'
-            if not reply["detail"]:
+            if item.get("grade") == "B":
+                st.markdown(f'<div class="ref">{title}<br><small>{escape(item["header"])}</small><br>'
+                            f'{escape(item["evidence"])}</div>', unsafe_allow_html=True)
+            elif not reply["detail"]:
                 label = {"required":"관련 직무 · 필수 · ", "preferred":"관련 직무 · 우대 · "}.get(item.get("related_kind"), "")
                 overlap = "　".join(f'{name} 키워드 일치 · {escape(", ".join(item[key]))}'
                                    for name, key in (("필수", "matched_required"), ("우대", "matched_preferred"))
@@ -129,6 +132,9 @@ def render():
         prompts = list(PROMPTS)
         if source == "supabase":
             prompts[3] = ("전산세무 2급이 있어. 회계 신입 공고 추천해줘", ":material/calculate:")
+            if online:
+                prompts.extend([("회계 직무에 필요한 자격증은?", ":material/school:"),
+                                ("백엔드 직무에 필요한 역량은?", ":material/code:")])
         for i,(msg,icon) in enumerate(prompts):
             if i%2==0:
                 cols=st.columns(2)
