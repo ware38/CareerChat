@@ -60,7 +60,7 @@ def unreviewed(root):
     return unique, conflicts
 
 
-def stage(root, collection):
+def stage(root, collection, *, recover_fields=False):
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,32}_rules", collection):
         raise ValueError("전용 _rules 배치명 필요")
     folder = root / "private" / (collection + "_input")
@@ -72,7 +72,17 @@ def stage(root, collection):
     unique, conflicts = unreviewed(root)
     rows, report = [], {}
     for name, draft in unique.items():
+        if recover_fields and name not in conflicts:
+            from ingestion.recover import MARK, recover
+            draft, reasons = recover(draft)
+            if draft is None:
+                report[name] = reasons[0]
+                continue
         status = "conflict" if name in conflicts else inspect_draft(draft)
+        if recover_fields and status == "eligible":
+            reqs = structured(draft)["jobs"][0]["requirements"]
+            if any(MARK in r["evidence"] for r in reqs):
+                status = "contact_in_requirement"
         report[name] = status
         if status == "eligible":
             checkpoint(folder / name, draft)
@@ -88,9 +98,10 @@ if __name__ == "__main__":
     parser.add_argument("--collection", default="remaining_rules")
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--recover-fields", action="store_true")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("양수 한도 필요")
-    source = stage(Path("data"), args.collection)
+    source = stage(Path("data"), args.collection, recover_fields=args.recover_fields)
     if args.run:
         batch_rules(source, args.collection, args.limit)

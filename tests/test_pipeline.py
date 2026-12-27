@@ -28,6 +28,38 @@ def sample():
 
 
 class PipelineTest(unittest.TestCase):
+    def test_separate_markers_and_split_label(self):
+        for body in ("▶\n경력 3년 이상\n▶\nJava 경험", "·\n경력 3년 이상\n·\nJava 경험",
+                     "경력 :\n3년 이상\nJava 경험"):
+            draft, _ = sample()
+            draft["raw_text"] = "자격요건\n" + body + "\n근무지\n서울"
+            data = structured(draft)
+            self.assertEqual(audit(draft, data), [])
+            job, = data["jobs"]
+            self.assertEqual(job["experienced_min_years"], 3)
+            self.assertEqual([r["evidence"] for r in job["requirements"]], [body[:body.index("이상")+2].lstrip("▶·\n"), "Java 경험"])
+
+    def test_upper_bound_only_applies_to_experienced(self):
+        draft, _ = sample()
+        draft["raw_text"] = "자격요건\n신입 또는 경력 5년 이하\nJava 경험"
+        data = structured(draft)
+        self.assertEqual(audit(draft, data), [])
+        job, = data["jobs"]
+        self.assertEqual((job["career"], job["experienced_max_years"]), ("신입·경력", 5))
+        self.assertEqual(job["requirements"][0]["applies_to"], "경력")
+
+    def test_clear_career_only(self):
+        draft, _ = sample()
+        for text, expected in (("학력 및 경력 무관", "무관"), ("비서 업무 경력자", "경력")):
+            draft["raw_text"] = "지원자격\n" + text
+            data = structured(draft)
+            self.assertEqual(audit(draft, data), [])
+            self.assertEqual(data["jobs"][0]["career"], expected)
+        for text in ("신입 또는 비서 업무 경력자", "영업 경력 2년 이상 또는 준하는 경험", "운전 경력자"):
+            draft["raw_text"] = "지원자격\n" + text
+            with self.assertRaises(ValueError):
+                structured(draft)
+
     def test_wrapped_bullets_preserve_verbatim_evidence(self):
         draft, _ = sample()
         draft["raw_text"] = ("자격요건\nㆍ개발 경력\n3\n년 이상\nㆍ회계 및 인사\n·\n노무 경험\n"
