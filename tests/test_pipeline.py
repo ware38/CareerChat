@@ -28,6 +28,33 @@ def sample():
 
 
 class PipelineTest(unittest.TestCase):
+    def test_wrapped_bullets_preserve_verbatim_evidence(self):
+        draft, _ = sample()
+        draft["raw_text"] = ("자격요건\nㆍ개발 경력\n3\n년 이상\nㆍ회계 및 인사\n·\n노무 경험\n"
+                             "우대사항\nㆍSQL 활용\n복지사항\n점심 제공")
+        data = structured(draft)
+        self.assertEqual(audit(draft, data), [])
+        job, = data["jobs"]
+        self.assertEqual(job["experienced_min_years"], 3)
+        self.assertEqual([r["evidence"] for r in job["requirements"]],
+                         ["개발 경력\n3\n년 이상", "회계 및 인사\n·\n노무 경험", "SQL 활용"])
+        draft["raw_text"] = "자격요건\nㆍ경력\n3\n년 이상\nㆍPython\n우\n대"
+        with self.assertRaises(ValueError):
+            structured(draft)
+
+    def test_preferred_duration_and_education_are_not_required_experience(self):
+        draft, _ = sample()
+        for value in ["경력무관", "경력 2년이상 5년이하", "경력 : 경력2년↑~5년↓"]:
+            draft["raw_text"] = f"자격요건\nㆍ학력 : 4년제 학사 졸업 이상\nㆍ{value}\n우대사항\nㆍ유관업무 경력자 (1년)"
+            data = structured(draft)
+            self.assertEqual(audit(draft, data), [])
+            job, = data["jobs"]
+            self.assertEqual((job["experienced_min_years"], job["experienced_max_years"]),
+                             (None, None) if value == "경력무관" else (2, 5))
+            self.assertEqual(job["requirements"][-1]["kind"], "preferred")
+        draft["raw_text"] = "자격요건\n경력무관\n대졸 3년 이상 실무 경험\n우대사항\nSQL 경험"
+        self.assertTrue(audit(draft, structured(draft)))
+
     @patch("ingestion.pipeline.client")
     @patch("ingestion.pipeline.embed")
     def test_batched_rules_reuse(self, embed, client):

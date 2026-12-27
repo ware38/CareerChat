@@ -2,17 +2,42 @@
 import re
 
 from ingestion.jobkorea import to_posting
-from ingestion.sections import TECH, YEAR, sections
+from ingestion.sections import TECH, YEAR, career_source, sections
 from rag.profile import CERTIFICATE, TECH as PROFILE_TECH
 
 
 MIXED = r"신입(?:·|/|및|또는|,|ㆍ)경력"
 NUMBER = r"([1-9]\d?)"
-RANGE = NUMBER + r"(?:년(?:이상)?)?[~～\-–]" + NUMBER + r"년(?:이하)?"
+RANGE = NUMBER + r"(?:(?:년(?:이상|↑)?)?[~～\-–]|년이상(?=\d+년이하))" + NUMBER + r"년(?:이하|↓)?"
+MARK = r"[ㆍ•▪●▶✓■□·*]"
+
+
+def evidence_lines(body):
+    """구조가 명확한 목록의 줄바꿈만 복구하고 근거는 원문 그대로 보존한다."""
+    lines = [s.strip() for s in body.splitlines() if s.strip()]
+    bullets = list(re.finditer(r"(?m)^[ \t]*[ㆍ•▪●]", body))
+    broken = any(len(s) == 1 and not re.fullmatch(MARK, s)
+                 or s.endswith((",", "및", "또는", "("))
+                 or s in ("경력 :", "학력 :", "경력:", "학력:") for s in lines)
+    if bullets and not body[:bullets[0].start()].strip() and broken:
+        for i, marker in enumerate(bullets):
+            end = bullets[i+1].start() if i+1 < len(bullets) else len(body)
+            ev = body[marker.end():end].strip()
+            if not ev or re.search(r"(?m)^\s*(?:[-▶✓■□*]|스킬|자격요건|우대사항|필요 스킬)", ev):
+                raise ValueError("목록 경계 확인")
+            yield ev
+        return
+    for line in lines:
+        yield line.lstrip("ㆍ•▪●-").strip()
+
+
+def career_text(text):
+    return re.sub(r"\s", "", text).lstrip("·*▶✓■□")
 
 
 def explicit_track(text):
-    value = re.sub(r"\s", "", text)
+    value = career_text(text)
+    value = re.sub(r"\((?:대리|사원|주임)~(?:과장|대리|차장)급\)$", "", value)
     value = re.sub(r"^경력[:：](?=신입|경력)", "", value)
     mixed = re.fullmatch(MIXED + r"(?:직)?(.*)", value)
     if mixed:
@@ -29,7 +54,7 @@ def explicit_track(text):
         if not match or re.search(r"신입|무관|예외|또는|우대|제외|대체|혹은|미만|경력", match[1]):
             return None
         suffix = match[2]
-        upper = re.fullmatch(NUMBER + r"년(?:이하|↓)", suffix)
+        upper = re.fullmatch(NUMBER + r"년(?:이하|↓)(?:이신분|인분)?", suffix)
         if upper:
             return "경력", None, int(upper[1])
     span = re.fullmatch(RANGE, suffix)
@@ -48,9 +73,9 @@ def verified_track(raw, job):
     expected = explicit_track(ev)
     if not expected or expected != (job["career"], job["experienced_min_years"], job["experienced_max_years"]):
         return False
-    if not any(line.strip().lstrip("ㆍ•▪●-").strip() == ev for line in raw.splitlines()):
+    if not re.search(r"(?m)^[ \tㆍ•▪●-]*" + re.escape(ev) + r"[ \t\r]*$", raw):
         return False
-    other = raw.replace(ev, "", 1)
+    other = career_source(raw.replace(ev, "", 1))
     if YEAR.search(other) or re.search(r"\d+\s*개월|신입\s*(?:만|전용|불가)|경력\s*(?:만|필수|무관)", other):
         return False
     if expected[0] == "경력":
@@ -64,10 +89,11 @@ def track(text):
     explicit = explicit_track(text)
     if explicit:
         return explicit
-    value = re.sub(r"\s", "", text)
+    value = career_text(text)
+    value = re.sub(r"\((?:대리|사원|주임)~(?:과장|대리|차장)급\)$", "", value)
     value = re.sub(r"^경력[:：](?=신입$|경력)", "", value)
     value = value.replace(":", "").replace("：", "")
-    if re.fullmatch(r"경력무관(?:\(신입(?:도)?(?:지원)?가능\))?", value):
+    if re.fullmatch(r"경력무관(?:\(신입(?:도)?(?:지원)?가능\)|[I|]신입지원가능|\(관련학위필수\))?", value):
         return "무관", None, None
     if value in ("신입", "신입사원"):
         return "신입", None, None
@@ -89,23 +115,23 @@ def structured(draft):
     for kind, header, body in blocks:
         outside = outside.replace(header + body, "\n", 1)
         before = len(reqs)
-        for line in body.splitlines():
-            ev = line.strip().lstrip("ㆍ•▪●-").strip()
+        for ev in evidence_lines(body):
             if not ev:
                 continue
-            if (not 2 <= len(ev) <= 240 or re.search(
+            normalized = " ".join(ev.split())
+            if (not 2 <= len(normalized) <= 240 or re.search(
                     r"근무\s*(?:조건|환경)|고용\s*조건|정규직\s*전환|공통\s*사항|[○0-9]\s*명|"
                     r"^(?:스킬|포지션|개인|인턴|계약직|정규직|모집부문|근무시간)$|^\?|"
                     r"복지|복리|급여|연봉|근무지|근무시간|근무형태|수습기간|채용절차|지원방법|"
                     r"전형절차|모집인원|마감일|접수기간|담당업무|채용조건|면접일|https?://|"
-                    r"^(?:및|또는|혹은|단,|※|\[)|(?:및|또는|혹은|[,/:：])$|[ㆍ•]", ev.replace("신입ㆍ경력", "신입·경력"))
+                    r"^(?:및|또는|혹은|단,|※|\[)|(?:및|또는|혹은|[,/:：])$|[ㆍ•]", normalized.replace("신입ㆍ경력", "신입·경력"))
                     or ev.count("(") != ev.count(")")):
                 raise ValueError("구역 경계 또는 문장 연결 확인")
-            if (kind == "required" and re.search("우대|선호|필수 아님", ev)
-                    or kind == "preferred" and re.search("필수|신입|지원자격", ev)):
+            if (kind == "required" and re.search("우대|선호|필수아님", career_text(ev))
+                    or kind == "preferred" and re.search("필수|신입|지원자격", career_text(ev))):
                 raise ValueError("필수·우대 혼재")
             scope = "공통"
-            if kind == "required" and re.search("신입|경력", ev):
+            if kind == "required" and re.search("신입|경력", career_text(ev)):
                 parsed = track(ev)
                 if not parsed:
                     raise ValueError("경력 표현 확인")
@@ -115,7 +141,7 @@ def structured(draft):
             words = {m[0] for pattern in (CERTIFICATE, PROFILE_TECH, TECH)
                      for m in pattern.finditer(ev)}
             reqs.append(dict(kind=kind, applies_to=scope, evidence=ev,
-                             name=ev, keywords=sorted(words)))
+                             name=ev if "\n" not in ev else normalized, keywords=sorted(words)))
         if len(reqs) == before:
             raise ValueError("빈 조건 구역")
     if len(tracks) != 1:

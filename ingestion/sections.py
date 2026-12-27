@@ -17,6 +17,7 @@ END = (
     r"|제출서류|유의사항|기타사항|기술(?:스택|환경)|이런툴을사용해요|채용절차|전형안내"
     r"|benefits|responsibilities|conditions|채용프로세스|모집절차|혜택및복지"
     r"|모집안내|모집인원|지원방법및전형절차는|근무시간|고용형태"
+    r"|복지사항|복지및근무환경|근무조건및환경|복지혜택|근무조건및복리후생|채용전형절차"
 )
 LABELS = [(kind, re.compile(pattern)) for kind, pattern in
           (("required", REQUIRED), ("preferred", PREFERRED), ("end", END))]
@@ -103,8 +104,22 @@ def restore_preferred(data):
 YEAR = re.compile(r"(?<!\d)(\d{1,2})\s*년(?!\s*\d+\s*월)")
 
 
+def career_source(raw):
+    """경력 연수 대조용 사본에서 학제, 계약기간, 별도 우대 구역의 연수만 제외한다."""
+    blocks = list(sections(raw))
+    if [k for k, _, _ in blocks] == ["required", "preferred"]:
+        _, header, body = blocks[1]
+        if raw.count(header + body) == 1 and not re.search(r"필수|지원\s*자격|자격\s*요건", body):
+            raw = raw.replace(header + body, header + YEAR.sub(" ", body), 1)
+    return re.sub(
+        r"(?<!\d)[234]\s*년제(?=\s*(?:대학|대졸|학사|졸업|이상|전문|학위))"
+        r"|(?:대학(?:교)?[ \t]*졸업|대졸)[ \t]*\([ \t]*(?:2,[ \t]*)?[234][ \t]*년(?:이상)?[ \t]*\)"
+        r"|근무형태[ \t]*[:：][ \t]*계약직[ \t]*\(?[12]년(?!\s*(?:이상|이하|경력|근무\s*경험))", " ", raw)
+
+
 def career_issue(raw, job):
     """단일 경력 전형의 명확한 하한·상한이 원문과 모두 일치하는 경우만 허용한다."""
+    raw = career_source(raw)
     bounds = job["experienced_min_years"], job["experienced_max_years"]
     if not YEAR.search(raw):
         return bounds != (None, None)
@@ -112,7 +127,9 @@ def career_issue(raw, job):
         return True
     found = {}
     for req in job["requirements"]:
-        text = req["evidence"]
+        text = career_source(req["evidence"])
+        if req["kind"] == "preferred":
+            continue
         if not YEAR.search(text):
             continue
         if req["kind"] != "required" or re.search(r"준하는|상응|대체|또는|\bor\b|학위|졸업|년제", text, re.I):
