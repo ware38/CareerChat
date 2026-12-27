@@ -32,15 +32,7 @@ def inspect_draft(draft):
     return "eligible"
 
 
-def stage(root, collection):
-    if not re.fullmatch(r"[a-z][a-z0-9_]{0,32}_rules", collection):
-        raise ValueError("전용 _rules 배치명 필요")
-    folder = root / "private" / (collection + "_input")
-    queue = folder / "queue.json"
-    if queue.exists():
-        print("기존 검수 목록 재사용", len(read(queue)))
-        return folder
-    folder.mkdir(parents=True, exist_ok=True)
+def unreviewed(root):
     reviewed = set()
     for path in (root / "processed").glob("*.reviewed.json"):
         data = read(path)
@@ -65,6 +57,19 @@ def stage(root, collection):
                 if name in unique and unique[name] != draft:
                     conflicts.add(name)
                 unique[name] = draft
+    return unique, conflicts
+
+
+def stage(root, collection):
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,32}_rules", collection):
+        raise ValueError("전용 _rules 배치명 필요")
+    folder = root / "private" / (collection + "_input")
+    queue = folder / "queue.json"
+    if queue.exists():
+        print("기존 검수 목록 재사용", len(read(queue)))
+        return folder
+    folder.mkdir(parents=True, exist_ok=True)
+    unique, conflicts = unreviewed(root)
     rows, report = [], {}
     for name, draft in unique.items():
         status = "conflict" if name in conflicts else inspect_draft(draft)
