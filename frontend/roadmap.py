@@ -29,6 +29,11 @@ def load_input():
     return example["analysis"], example["profile"], True
 
 
+def show_checks(checks):
+    st.table([{"구분": "필수" if c["kind"] == "required" else "우대", "조건": c["name"],
+               "결과": RESULT[c["result"]], "공고 근거": c["evidence"]} for c in checks])
+
+
 def show_certificates(rows):
     st.subheader("자격증 일정")
     known = [r for r in rows if r["exam_date"]]
@@ -58,8 +63,7 @@ def show_roadmap(analysis, profile):
 
     job = analysis["sources"][0]
     st.subheader(f"{job['company']} · {job['role']}")
-    st.table([{"구분": "필수" if c["kind"] == "required" else "우대", "조건": c["name"],
-               "결과": RESULT[c["result"]], "공고 근거": c["evidence"]} for c in analysis["checks"]])
+    show_checks(analysis["checks"])
     st.subheader("준비 순서")
     st.markdown(plan["answer"])
     if plan["certificates"]:
