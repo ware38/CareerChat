@@ -77,10 +77,18 @@ def response(reply):
                 overlap = "　".join(f'{name} 키워드 일치 · {escape(", ".join(item[key]))}'
                                    for name, key in (("필수", "matched_required"), ("우대", "matched_preferred"))
                                    if item.get(key))
-                reason = f"<small>{overlap}</small><br>" if overlap else ""
+                notes = [escape(s) for s in item.get("reasons", [])]
+                if overlap:
+                    notes.append(overlap)
+                reason = "<small>" + "　".join(notes) + "</small><br>" if notes else ""
+                check = item.get("check")
+                extra = ("<br><small>내 프로필에서 확인할 필수 요건 · " + escape(check) + "</small>"
+                         if check and check != item["evidence"] else "")
+                if check == item["evidence"] and not label:
+                    label = "확인할 필수 요건 · "
                 st.markdown(f'<div class="ref"><b>{i}.</b>{title}　<small>{escape(item["company"])} · '
                             f'{escape(item["employment"] or "고용형태 미기재")}</small><br>'
-                            f'{reason}{label}{escape(item["evidence"])}</div>',unsafe_allow_html=True)
+                            f'{reason}{label}{escape(item["evidence"])}{extra}</div>',unsafe_allow_html=True)
             else:
                 links.append(title)
         if links:

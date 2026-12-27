@@ -42,6 +42,11 @@ TOOL = {"type":"function","function":{
 
 ORDINALS = {"첫":1,"한":1,"두":2,"세":3,"네":4,"다섯":5,"여섯":6,"일곱":7}
 AREAS = "서울 부산 광주 대구 전남 울산 경기 인천 세종 대전 충남 충북 경북 경남 강원 제주 전북 전국".split()
+DATA_ROLES = {
+    "DBA": r"(?<![a-z])DBA(?![a-z])|데이터베이스\s*관리자|database\s*administrator",
+    "데이터 엔지니어": r"데이터\s*엔지니어|data[\s-]*engineer",
+    "데이터 분석": r"데이터\s*분석가|data[\s-]*analyst",
+}
 
 
 def explicit(text):
@@ -72,13 +77,27 @@ def explicit(text):
         if kind in text:
             data["employment"] = kind
             break
+    reset = r"\s*(?:조건|제한|필터)?\s*(?:은|는|을|를)?\s*(?:풀어|해제|없애|빼줘|무관|상관없|전체)"
+    for field, label, default in (("region","지역|근무지","전국"), ("employment","고용형태|고용 형태","전체"),
+                                  ("role","직무","전체"), ("track","경력|전형","전체")):
+        if re.search(r"(?:" + label + ")" + reset, text):
+            data[field] = default
+            if field == "region":
+                data["prefer"] = False
+    roles = [role for role, pattern in DATA_ROLES.items() if re.search(pattern, text, re.I)]
+    if len(roles) > 1:
+        remaining = [r for r in roles if not re.search(
+            "(?:" + DATA_ROLES[r] + r")(?:은|는|이|가)?\s*(?:말고|제외|빼고|아니라)", text, re.I)]
+        if remaining:
+            data.setdefault("role", " / ".join(remaining))
     return data
 
 
 def offline_plan(text):
     info = explicit(text)
+    override = info.get("role")
     info["intent"] = ("compare" if "비교" in text else "detail" if "numbers" in info or
-                      re.search("필수|우대|자격|필요|보완|조건은",text) else "search")
+                      re.search("필수|우대|자격|필요|보완|부족|더 준비|미확인|조건은",text) else "search")
     if re.search("다시 추천|전체 공고|전체 포지션",text) or ("priority" in info and "numbers" not in info):
         info["intent"] = "search"
     for term in ("클라우드 SE","필드 엔지니어","기술 컨설팅","상주 엔지니어","기술영업","백엔드","프론트엔드","DBA","데이터 분석"):
@@ -100,6 +119,8 @@ def offline_plan(text):
             info["intent"] = "search"
     if re.search("모든 직무|직무 무관|직무 전체",text):
         info["role"] = "전체"
+    if override:
+        info["role"] = override
     words = CERTIFICATE.findall(text) + re.findall(r"(?<![a-z0-9])SQL(?![a-z0-9])|VPN|네트워크|클라우드|서버|컨설팅|영업|Docker|Kubernetes|Kotlin|Python|Java(?!Script)|Spring|Kafka|AWS|PHP",text,re.I)
     if words:
         info["topic"] = " ".join(words)
@@ -130,6 +151,14 @@ def evidence_answer(text, rows, detail, skills):
         return "\n".join("- **" + ("필수" if r["kind"] == "required" else "우대")
                          + "** · " + " ".join(r["evidence"].split()) for r in items)
     heading = f"**{row['company']} · {title(row)}**"
+    if detail and re.search("부족|보완|더 준비|미확인", text) and not re.search("자격증|우대", text):
+        checks = row.get("checks", [])
+        if checks:
+            return (heading + "\n\n프로필에 아직 언급되지 않은 기술이나 자격증이 포함된 필수 요건이에요. "
+                    "실제 보유 여부와 경험을 확인해 주세요.\n\n" + lines(checks))
+        return (heading + "\n\n현재 비교할 수 있는 필수 키워드 중 미확인 항목은 없어요. "
+                "경험과 학력 등 나머지 필수 조건은 원문을 확인해 주세요.\n\n"
+                + lines([r for r in reqs if r["kind"] == "required"]))
     if detail and ("자격증" in text or CERTIFICATE.search(text)):
         named = {s.casefold() for s in CERTIFICATE.findall(text)}
         certs = []
@@ -228,6 +257,9 @@ class Conversation:
         elif "region" in given and re.search("그중|그 중|만 보여|만 골라|만 찾아",text):
             plan = {**offline_plan(text), "intent":"search"}
         plan = {**plan, **given}
+        if not numbers and not re.search("비교|우대|필수|자격요건|부족|보완", text) and (
+                "추천" in text or any(k in given for k in ("region","employment","role","track"))):
+            plan["intent"] = "search"
         f = self.filters
         if not numbers and "priority" in given:
             f["priority"] = given["priority"]
@@ -277,13 +309,19 @@ class Conversation:
         region = f.get("region","전국")
         prefs = dict(skills=[], certificates=[], career=track, experience_years=f.get("years"))
         prefs.update(self.profile)
+        roles = role.split(" / ") if role and role != "전체" and not targets else []
+        def title_fit(title):
+            if any(role_key(r) == role_key(title) for r in roles):
+                return 1
+            return .8 if any(role_match(r, title, role_key) for r in roles) else 0
         hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
+                         role_score=title_fit if roles else None,
                          employment=f.get("employment","전체"),top_k=len(rows),
                          priority=f.get("priority", "근무지" if f.get("prefer") else "직무"))
-        if role and role != "전체" and not targets:
-            exact = [r for r in hits if role_match(role, r["role"], role_key)]
+        if roles:
+            exact = [r for r in hits if title_fit(r["role"])]
             if not exact and not detail and not self.exact_role:
-                alternatives = related_data_jobs(hits, role_key(role))
+                alternatives = related_data_jobs(hits, "|".join(map(role_key, roles)))
                 if alternatives:
                     self.previous = [r["posting_job_id"] for r in alternatives]
                     self.selected = []
@@ -345,7 +383,10 @@ class Conversation:
                     narrow = "region" in direct and re.search("그중|그 중|만 보여|만 골라|만 찾아",text)
                     follow = self.selected and direct["intent"]=="detail" and not direct.get("role")
                     call = None
-                    if numbered or narrow or follow:
+                    change = (self.filters and any(k in direct for k in ("region","employment","track","priority"))
+                              and not direct.get("role") and not direct.get("topic")
+                              and re.search("풀어|해제|바꿔|다시|제한|만 보여|그중|그 중|전체", text))
+                    if numbered or narrow or follow or change or direct.get("role") == "전체":
                         plan = direct
                     else:
                         force = re.search("공고|포지션|채용|추천|지원|우대|필수|구직|찾아|뽑는|정규직|계약직|인턴",text)
@@ -368,7 +409,7 @@ class Conversation:
                         records = []
                         for r in (hits if detail else hits[:1]):
                             records.append({k:r[k] for k in ("company","role","location",
-                                          "employment_type","career","matched","matched_required","matched_preferred")} |
+                                          "employment_type","career","matched","matched_required","matched_preferred","reasons","check")} |
                                           {"conditions":[[q["kind"],q["applies_to"],q["evidence"]] for q in r["requirements"]]})
                         tool_call = call.model_dump(exclude_none=True) if call else {
                             "id":"call_search","type":"function","function":{
@@ -389,6 +430,7 @@ class Conversation:
         answer = answer or evidence_answer(text,hits,detail,self.skills) or fallback_answer(text,hits,detail)
         sources = [dict(id=r["posting_job_id"],title=title(r),company=r["company"],url=r["source_url"],
                         evidence=r["best"]["evidence"],
+                        reasons=r["reasons"], check=r["check"],
                         matched_required=r["matched_required"], matched_preferred=r["matched_preferred"],
                         **({"related_kind":r["best"]["kind"]} if r.get("related") else {}),
                         employment=r["employment_type"]) for r in hits]

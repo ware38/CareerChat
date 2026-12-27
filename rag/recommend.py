@@ -7,6 +7,7 @@ from database.connection import connect
 from ingestion.prototype import DB, read
 from rag.jobs import _rows
 from rag.profile import skill_key
+from rag.occupations import business_role
 
 
 def presets():
@@ -47,20 +48,24 @@ DB_TERMS = re.compile(
 
 def related_data_jobs(ranked, role):
     """이미 지원 조건을 통과한 공고에서 관련 근거가 가장 강한 세 건만 제시한다."""
-    if role not in ("dba", "데이터엔지니어", "데이터분석"):
+    roles = set(role.split("|"))
+    if not roles.intersection(("dba", "데이터엔지니어", "데이터분석")):
         return []
-    pattern = DB_TERMS if role == "dba" else DATA_TERMS
+    pattern = DB_TERMS if roles == {"dba"} else DATA_TERMS
     choices = []
     for row in ranked:
+        if business_role(row["role"]) and "데이터분석" not in roles:
+            continue
         def relevance(req):
             evidence = req["evidence"]
-            depth = bool(re.search(r"설계|모델링|튜닝|성능|최적화|파이프라인|전처리|시각화", evidence))
+            depth = bool(re.search(r"설계|모델링|튜닝|성능|최적화|파이프라인|전처리|시각화|ETL|Airflow|Spark", evidence, re.I))
             return depth, req["kind"] == "required", req.get("similarity", 0)
         matches = [r for r in row["requirements"] if pattern.search(r["evidence"])]
         if not matches:
             continue
         best = max(matches, key=relevance)
-        choices.append(dict(row, best=best, related=True, depth=relevance(best)[0]))
+        choices.append(dict(row, best=best, related=True, depth=relevance(best)[0],
+                            reasons=["관련 요건 · " + pattern.search(best["evidence"])[0]] + row.get("reasons", [])))
     # 같은 수준의 근거에서는 기존 프로필·지역·유사도 순위를 보존한다.
     return sorted(choices, key=lambda r: (r["local"], r["depth"]), reverse=True)[:3]
 
@@ -81,22 +86,33 @@ def skill_matches(reqs, tags):
     return sorted(required.values()), sorted(preferred.values()), strength
 
 
+def major_match(req, major):
+    text = re.sub(r"\s", "", req["evidence"].casefold())
+    value = re.sub(r"\s|학과$", "", major.casefold())
+    return (len(value) >= 2 and value in text and re.search("전공|학과|계열", text)
+            and not re.search("무관|제외|불가|비전공", text))
+
+
 def recommend(rows, profile, *, region="전국", employment="전체", priority="직무",
-              keyword="", strict=False, top_k=7):
+              keyword="", strict=False, top_k=7, role_score=None):
     tags = {skill_key(t) for t in profile["skills"] + profile["certificates"] if t.strip()}
     ranking = []
     for row in rows:
         if employment != "전체" and row["employment_type"] != employment:
             continue
-        if profile["career"] == "경력":
+        track = profile.get("career")
+        if track in ("신입", "경력") and row.get("career") in ("신입", "경력") and track != row["career"]:
+            continue
+        if track == "경력":
             years = profile.get("experience_years")
-            lo, hi = row["experienced_min_years"], row["experienced_max_years"]
+            lo, hi = row.get("experienced_min_years"), row.get("experienced_max_years")
             if years is not None and ((lo is not None and years < lo) or (hi is not None and years > hi)):
                 continue
         local = region != "전국" and (row["location"] or "").startswith(region)
         if strict and region != "전국" and not local:
             continue
-        reqs = row["requirements"]
+        reqs = [r for r in row["requirements"] if track not in ("신입", "경력")
+                or r.get("applies_to", "공통") in ("공통", track)]
         if not reqs:
             continue
         text = keyword.strip().casefold()
@@ -104,14 +120,39 @@ def recommend(rows, profile, *, region="전국", employment="전체", priority="
         if text and not matches and text not in (row["company"]+" "+row["role"]).casefold():
             continue
         required, preferred, interest = skill_matches(reqs, tags)
+        major = profile.get("major") or ""
+        major_hits = [r for r in reqs if major and major_match(r, major)]
+        if major_hits:
+            major_hits.sort(key=lambda r: r.get("kind") != "required")
+            weight = 1 if major_hits[0]["kind"] == "required" else .5
+            interest = (interest * min(4, len(tags)) + weight) / (min(4, len(tags)) + 1)
         hits = sorted(required + preferred)
         weights = {"직무": (70,20,10), "보유 역량": (30,60,10), "근무지": (30,15,55)}[priority]
         def evidence_score(req):
             strength = skill_matches([req], tags)[2]
+            if req in major_hits:
+                strength += (1 if req["kind"] == "required" else .5) / (len(tags) + 1)
             return weights[0] * req.get("similarity", 0) + weights[1] * strength
         best = max(matches or reqs, key=evidence_score)
         similarity = max(q.get("similarity", 0) for q in (matches or reqs))
+        title_fit = role_score(row["role"]) if role_score else 0
+        if title_fit:
+            similarity = .65 * similarity + .35 * title_fit
         score = weights[0]*similarity + weights[1]*interest + weights[2]*int(local)
-        ranking.append(dict(row, matched=hits, matched_required=required, matched_preferred=preferred,
+        reasons = []
+        if title_fit:
+            reasons.append("희망 직무 일치")
+        if major_hits:
+            reasons.append(("필수" if major_hits[0]["kind"] == "required" else "우대") + " 전공 언급 · " + major)
+        if local:
+            reasons.append("희망 지역 · " + region)
+        # 미입력은 미보유가 아니다. 대안 조건을 쪼개지 않고 원문 전체를 보여준다.
+        checks = [r for r in reqs if r.get("kind") == "required"
+                  and any(skill_key(k) not in tags for k in r["keywords"])
+                  and not (re.search(r"또는|혹은|\bor\b", r["evidence"], re.I)
+                           and any(skill_key(k) in tags for k in r["keywords"]))]
+        ranking.append(dict(row, requirements=reqs, reasons=reasons, checks=checks,
+                            check=checks[0]["evidence"] if checks else "",
+                            matched=hits, matched_required=required, matched_preferred=preferred,
                             local=local, best=best, rank_value=score))
     return sorted(ranking, key=lambda r: (-r["rank_value"],r["posting_job_id"]))[:top_k]
