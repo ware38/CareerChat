@@ -59,6 +59,24 @@ def by_size(text):
     return bool(re.search(r"기업\s*규모|기업\s*구분|회사\s*규모", text) or SIZE_TERMS.search(text))
 
 
+def for_role(rows, role):
+    """통계는 직무군별로 구분한다. 의미 검색 순위는 분모에 사용하지 않는다."""
+    if not role or role == "전체":
+        return rows
+    def matches(title, name):
+        if name in BUSINESS:
+            return business_role(title) == name
+        return re.search(ROLES.get(name, re.escape(name)), title, re.I)
+    names = role.split(" / ")
+    return [row for row in rows if any(matches(row["role"], name) for name in names)]
+
+
+def keywords(row, kinds=()):
+    """한 포지션에 같은 기술이 여러 번 나와도 한 번만 센다."""
+    return {skill_key(k) for req in row["requirements"] if not kinds or req["kind"] in kinds
+            for k in req["keywords"]}
+
+
 def summarize(rows, text, filters):
     size_view = by_size(text)
     role_view = bool(re.search(r"직무\s*별", text))
@@ -71,16 +89,11 @@ def summarize(rows, text, filters):
         value = filters.get(key)
         if value and value not in ("전체", "전국"):
             scope.append(value)
-    if filters.get("region") not in (None, "전국"):
-        rows = [r for r in rows if (r["location"] or "").startswith(filters["region"])]
-    if filters.get("employment"):
-        rows = [r for r in rows if r["employment_type"] == filters["employment"]]
+    if filters.get("years") is not None and filters.get("track") == "경력":
+        scope.append(f'{filters["years"]}년')
     if role and role != "전체":
         scope.append(role)
-        if role in BUSINESS:
-            rows = [r for r in rows if business_role(r["role"]) == role]
-        else:
-            rows = [r for r in rows if re.search(ROLES.get(role, re.escape(role)), r["role"], re.I)]
+    rows = for_role(rows, role)
     if not rows:
         return "해당 조건에 맞는 포지션이 없어 통계를 계산할 수 없어요."
     kinds = [k for k, name in (("required","필수"), ("preferred","우대")) if name in text]
@@ -110,8 +123,10 @@ def summarize(rows, text, filters):
             continue
         key = " · ".join(x for x in (r["company_size"] if size_view else None,
                                      group(r["role"]) if role_view else None) if x) or "전체"
-        groups[key].append({skill_key(k) for q in r["requirements"] if not kinds or q["kind"] in kinds
-                            for k in q["keywords"] if "자격증" not in text or selected or CERTIFICATE.fullmatch(k)})
+        keys = keywords(r, kinds)
+        if "자격증" in text and not selected:
+            keys = {k for k in keys if CERTIFICATE.fullmatch(tags[k])}
+        groups[key].append(keys)
     lines = [" · ".join(scope) + f" | 대상 {len(rows)}개 포지션"]
     if size_view:
         lines.append(f"기업 구분 미확인 {missing}개 제외. 채용 사이트의 기업 구분을 기준으로 집계해요.")

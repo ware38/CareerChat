@@ -9,12 +9,28 @@
 | 제공자 | 공통 호출 규격 | 호출 결과 |
 |---|---|---|
 | B | `parse_posting(raw_text, client=None)` | `company`, `jobs` |
-| A | `search_jobs(query, filters=None, top_k=5, *, profile=None)` | 기본 검색은 role을 검색어에 합쳐 벡터 유사도순으로 정렬한다. `semantic=False`는 키워드 조회. profile은 순위에 가산하지 않는다 |
+| A | `search_jobs(query, filters=None, top_k=5, *, profile=None, semantic=True)` | 기본 검색은 role을 검색어에 합쳐 벡터 유사도순으로 정렬한다. `semantic=False`는 키워드 조회. 프로필의 기술·자격증은 검색어에 포함한다 |
 | A | `get_job_detail(posting_job_id)` | 포지션 한 건과 전체 요건. 없으면 `None` |
 | A | `get_skill_stats(skill, filters=None)` | `skill`, `matched`, `total`, `rate` |
 | B | `analyze_skills(posting_job_id, profile)` | `status`, `answer`, `sources`, `checks`, `stats` |
 | B | `chat(message, profile, posting_job_id=None)` | 같은 다섯 필드의 채팅 응답 |
 | C | `build_roadmap(analysis, profile)` | `status`, `answer`, `steps`, `certificates` |
+
+## B에서 A의 검색과 통계 호출하기
+
+```python
+from rag.jobs import get_skill_stats, search_jobs
+
+filters = {"location": "서울", "career": "경력", "experience_years": 1,
+           "employment_type": "정규직"}
+profile = {"skills": ["SQL"], "certificates": ["SQLD"]}
+jobs = search_jobs("쿼리 튜닝", {**filters, "role": "DBA"}, profile=profile)
+stats = get_skill_stats("SQL", {**filters, "kind": "required"})
+```
+
+- 검색은 직무명까지 임베딩한다. 예시의 통계는 직무에 관계없이 서울 경력 1년 정규직 조건에서 SQL이 필수인 비율이다. 직무별 통계라면 `filters`에 `role`도 넣는다.
+- 챗봇과 팀 함수는 기본 5개를 같은 순서로 돌려준다. 팀 함수는 `top_k`로 1~20개까지 지정할 수 있다. 빈 목록일 때는 공고 선택을 요청하지 않는다.
+- 통계는 추천 목록과 별개로 접수 중인 검수 포지션 전체에 조건을 적용한다. `rate=None`은 대상이 없다는 뜻이다.
 
 ## 선택한 공고를 전달하는 방법
 

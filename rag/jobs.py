@@ -3,7 +3,11 @@ import json
 import math
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from database.connection import connect, run
+from contextlib import closing
+from database.connection import DEMO_DB, connect, run
+from rag import statistics, vectors
+from rag.profile import skill_key
+from rag.recommend import conditions, eligible, embedding_query, similarity_order, title_matches
 
 FIELDS = {"role", "location", "career", "employment_type", "company_size", "sector"}
 
@@ -87,62 +91,78 @@ def get_job_detail(posting_job_id: int) -> dict | None:
     return rows[0] if rows else None
 
 
+def candidates(filters, *, source="supabase", vector=None, sizes=False):
+    """운영 DB는 접수 중인 공고만, 로컬 시연은 수집 당시 자료를 사용한다."""
+    if source not in ("supabase", "local"):
+        raise ValueError("지원하지 않는 데이터 소스")
+    local = source == "local"
+    connection = closing(sqlite3.connect(DEMO_DB.as_uri() + "?mode=ro", uri=True)) if local else connect()
+    with connection as db:
+        if local:
+            db.row_factory = sqlite3.Row
+        sql_filters = {"career": filters.get("track"), "sector": filters.get("sector")}
+        rows = _rows(db, sql_filters, active=not local, vector=vector)
+        rows = [r for r in rows if r["requirements"] and eligible(r, filters)]
+        if sizes or filters.get("company_size"):
+            statistics.fill_sizes(db, rows)
+        if filters.get("company_size"):
+            rows = [r for r in rows if r["company_size"] == filters["company_size"]]
+        return rows
+
+
 def get_skill_stats(skill: str, filters: dict | None = None) -> dict:
-    with connect() as db:
-        rows = _rows(db, filters)
-    matched = sum(any(skill.casefold() == k.casefold() for req in r["requirements"]
-                      for k in req["keywords"]) for r in rows)
+    filters = dict(filters or {})
+    kind = filters.pop("kind", None)
+    if kind not in (None, "required", "preferred"):
+        raise ValueError("kind는 required 또는 preferred입니다.")
+    scope = conditions(filters)
+    rows = statistics.for_role(candidates(scope), scope.get("role"))
+    key = skill_key(skill)
+    matched = sum(key in statistics.keywords(row, [kind] if kind else []) for row in rows)
     return dict(skill=skill, matched=matched, total=len(rows), rate=matched/len(rows) if rows else None)
 
 
-def similarity_order(rows):
-    """포지션별 최고 유사도와 그 원문을 선택한다. 동점과 일반 조회는 ID 순이다."""
-    results = []
-    for row in rows:
-        if not row["requirements"]:
-            continue
-        best = max(row["requirements"], key=lambda req: req.get("similarity", -float("inf")))
-        results.append(dict(row, best=best, similarity=best.get("similarity")))
-    return sorted(results, key=lambda r: (r["similarity"] is None, -(r["similarity"] or 0), r["posting_job_id"]))
-
-
-def embedding_query(role, topic, skills=()):
-    """희망 직무와 업무, 기술을 하나의 검색 문장으로 만든다."""
-    role = (role or "").strip()
-    topic = (topic or "").strip()
-    terms = [role] if role and role != "전체" else []
-    for term in (topic, *skills):
-        term = term.strip()
-        if term and term.casefold() not in {t.casefold() for t in terms}:
-            terms.append(term)
-    return " ".join(terms)
+def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
+                source="supabase", vectorize=None, targets=()):
+    """채팅과 팀 API가 공유하는 검색. 번호 선택 시 검색 순위 대신 선택 순서를 보존한다."""
+    if type(top_k) is not int or not 1 <= top_k <= 20:
+        raise ValueError("top_k는 1~20")
+    scope = conditions(filters, profile)
+    role = scope.get("role")
+    profile = profile or {}
+    vector = None
+    if semantic and not targets:
+        skills = (profile.get("skills") or []) + (profile.get("certificates") or [])
+        text = embedding_query(role, query, skills)
+        if text:
+            vector = (vectorize or vectors.query_vector)(text)
+    rows = candidates(scope, source=source, vector=vector)
+    if targets:
+        by_id = {r["posting_job_id"]: r for r in similarity_order(rows)}
+        return [by_id[i] for i in targets] if all(i in by_id for i in targets) else []
+    if vector is None and role and role != "전체":
+        if semantic:
+            rows = [r for r in rows if title_matches(role, r["role"])]
+        else:
+            rows = [r for r in rows if r["role"] == role]
+    if not semantic and query.strip():
+        keyword = query.strip().casefold()
+        rows = [r for r in rows if keyword in " ".join(
+            [str(r[k]) for k in FIELDS | {"company"} if r.get(k)]
+            + [q["evidence"] for q in r["requirements"]]).casefold()]
+    return similarity_order(rows)[:top_k]
 
 
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
                 *, profile: dict | None = None, semantic: bool = True) -> list[dict]:
-    """profile은 팀 호출 규격을 위해 받는다. 검색 조건은 filters로 전달한다."""
-    if type(top_k) is not int or not 1 <= top_k <= 20:
-        raise ValueError("top_k는 1~20")
-    query = query.strip()
-    vector = None
-    if semantic:
-        filters = dict(filters or {})
-        query = embedding_query(filters.pop("role", None), query)
-    if semantic and query:
-        from rag.vectors import query_vector
-        vector = query_vector(query)
-    with connect() as db:
-        rows = _rows(db, filters, active=True, vector=vector)
-    results = []
-    for row in similarity_order(rows):
+    """팀 연동용 Source 목록. 상세 요건은 선택한 ID로 다시 조회한다."""
+    rows = search_rows(query, filters, top_k, profile=profile, semantic=semantic)
+    for row in rows:
         requirements = row.pop("requirements")
         best = row.pop("best")
-        row["excerpt"] = best["evidence"]
-        if vector is None:
+        if row["similarity"] is None:
             row.pop("similarity")
             row["excerpt"] = " / ".join(q["evidence"] for q in requirements)
-            text = " ".join(str(v) for k, v in row.items() if k in FIELDS | {"company", "excerpt"} and v)
-            if query.casefold() not in text.casefold():
-                continue
-        results.append(row)
-    return results[:top_k]
+        else:
+            row["excerpt"] = best["evidence"]
+    return rows

@@ -14,7 +14,7 @@ Python 3.12에서 동기 함수와 JSON 호환 dict를 사용한다. 표의 경�
 | B · agent/chat.py | `chat(message, profile, posting_job_id=None)` | 채팅 화면 | 기존 5개 키의 Reply |
 | C · agent/roadmap.py | `build_roadmap(analysis, profile)` | 로드맵 화면 | status, answer, steps, certificates |
 
-A가 DB 조회와 통계 계산을 구현하고 B가 집계 기준과 해석을 담당한다. B가 LLM 호출을, C가 Streamlit 공통 화면과 공식 일정 조회를 담당한다. 각자 기능 화면은 직접 연결한다. 기존 v1 함수의 위치 인자를 유지한다. profile은 검색에서 키워드 인자로 추가한다.
+A가 DB 조회와 통계 계산을 구현하고 B가 질문에 따른 조건 선택과 결과 해석을 담당한다. B가 LLM 호출을, C가 Streamlit 공통 화면과 공식 일정 조회를 담당한다. 각자 기능 화면은 직접 연결한다. 기존 v1 함수의 위치 인자를 유지한다. profile은 검색에서 키워드 인자로 추가한다.
 
 ## 2. 첫 연동
 
@@ -55,20 +55,23 @@ def prepare_for_job(profile, selected_id):
 ```
 
 - profile은 dict다. 미입력 키는 생략하고 목록은 문자열 배열을 쓴다. 빈 배열만으로 역량이 없다고 단정하지 않는다. 지원 전형 career는 신입 또는 경력이다. 전형별 요건이 있는데 전형이 누락되면 먼저 질문한다.
-- query와 message, skill은 문자열이다. 빈 query는 전체 후보, 빈 message는 error다. top_k는 1~20 정수다.
-- 기본 검색에서 filters.role은 query와 함께 임베딩하며 제목 일치를 요구하지 않는다. semantic=False인 경우에만 role을 정확히 일치시킨다. 필수 조건인 location, career, employment_type, company_size, sector에 단일 문자열을 넣고 여러 키는 모두 만족해야 한다. 신입·경력 동시 모집과 경력 무관은 양쪽에 포함한다.
-- profile과 preferences는 연동을 위해 유지하며 순위에 가산하지 않는다. 기본 검색은 검색어 임베딩을 생성하고 포지션별 최고 코사인 유사도 내림차순, 동점은 ID 오름차순으로 정렬한다. 검색어가 없거나 키워드 조회(`semantic=False`)를 선택하면 임베딩 호출 없이 ID순으로 조회한다.
+- query와 message, skill은 문자열이다. 빈 message는 error다. top_k는 1~20 정수이며 기본 5개다.
+- 검색과 통계는 접수 중인 A등급 포지션에 적용한다. location은 접두어로 비교하므로 서울은 서울 송파구를 포함한다. prefer=True는 지역 제한을 해제한다. employment_type, company_size, sector는 값이 일치해야 한다.
+- career와 experience_years는 검색 시 filters에 명시한 값이 profile보다 우선이다. 경력 전형에는 최소·최대 연수를 양끝 포함해 적용한다. 신입에게는 경력자 전용 요건과 연수 제한을 적용하지 않는다. 통계는 profile을 받지 않으므로 필요한 값을 filters에 전달한다.
+- 채팅의 region, track, years, employment는 각각 location, career, experience_years, employment_type과 같다. 전형·고용형태의 전체와 지역의 전국은 해당 제한을 해제한다.
+- 의미 검색은 role, query, profile의 skills와 certificates를 묶어 임베딩한다. 직무명 일치를 요구하지 않으며 별도 선호 점수는 없다. 포지션별 최고 코사인 유사도 내림차순, 동점은 ID 오름차순이다.
+- 검색 문자열이 비면 ID순으로 조회한다. semantic=False는 임베딩 없이 query를 키워드로 조회하고 role은 정확히 일치시킨다. 통계의 role은 해당 직무군으로 대상을 제한한다.
 - 고용형태는 정규직, 계약직, 인턴, 채용연계형 인턴, 기타, 미확인(null)이다. 경력 최소·최대는 0 이상 정수 또는 null이다. 신입에게 경력자 전용 연수를 적용하지 않는다.
 
 ## 4. 반환값과 예외
 
 | 이름 | 규격 |
 |---|---|
-| Source | posting_id, posting_job_id, company, company_size, sector, source_url, role, location, career, employment_type, experienced_min_years, experienced_max_years, excerpt |
+| Source | posting_id, posting_job_id, company, company_size, sector, source_url, role, location, career, employment_type, experienced_min_years, experienced_max_years, excerpt. 벡터 검색 시 similarity 포함 |
 | 상세 | Source에서 excerpt 대신 requirements 배열을 포함한다. 각 원소는 kind, name, evidence, applies_to, keywords를 가진다. |
 | Reply | status, answer, sources, checks, stats. status는 ok / no_data / error. 목록이 없으면 [], 통계가 없으면 null |
 | checks 원소 | kind(required 또는 preferred), name, evidence, result(met / unmet / unknown) |
-| stats | skill, matched, total, rate. 필터를 통과한 검수 포지션 전체에서 필수 또는 우대에 해당 키워드를 언급한 포지션을 한 번씩 센다. top_k와 별개이며 rate는 0~1, 분모 0이면 null |
+| stats | skill, matched, total, rate. filters.kind가 required면 필수, preferred면 우대, 생략하면 둘 다 집계한다. 한 포지션에서 같은 키워드는 한 번만 센다. top_k와 별개이며 rate는 0~1, 분모 0이면 null |
 | steps 원소 | order(1부터), action(보완 또는 확인), name(요건명) |
 | certificates 원소 | name, exam_code, registration_start, registration_end, exam_date, source_url. 한 회차당 한 건. 날짜는 YYYY-MM-DD, 미확인은 null |
 

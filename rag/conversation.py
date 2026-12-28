@@ -9,10 +9,10 @@ from rag import statistics
 from rag.chat import llm
 from rag.chat.answers import evidence_answer, fallback_answer, reference_reply, source_cards
 from rag.chat.intent import explicit, offline_plan, reference_role, role_key
-from rag.jobs import embedding_query
+from rag.jobs import candidates, search_rows
 from rag.models import client, setting
 from rag.profile import describe, snapshot, update
-from rag.recommend import candidates, presets, rank_jobs
+from rag.recommend import conditions, presets
 from rag.skill_evidence import search_skill_evidence
 from rag.vectors import embed, model_name
 
@@ -32,10 +32,6 @@ class Conversation:
     @property
     def profile(self):
         return snapshot(self.facts, self.filters)
-
-    @property
-    def skills(self):
-        return self.facts.get("skills", []) + self.facts.get("certificates", [])
 
     def ask(self, text, *, online=True, progress=None):
         """질문 하나를 받아 답변과 근거 공고를 반환한다."""
@@ -63,8 +59,9 @@ class Conversation:
         last_reference = self.reference_topic
         self.reference_topic = ""
         if statistics.requested(text):
-            filters = offline_plan(text)
-            rows = candidates(filters.get("track"), self.source, sizes=statistics.by_size(text))
+            plan = offline_plan(text)
+            filters = conditions({k: plan[k] for k in ("role", "region", "employment", "track", "years") if k in plan})
+            rows = candidates(filters, source=self.source, sizes=statistics.by_size(text))
             return dict(answer=statistics.summarize(rows, text, filters), sources=[],
                         detail=False, mode="공고 통계 · 현재 질문 기준")
         if self.source == "supabase" and online and setting("OPENAI_API_KEY"):
@@ -156,10 +153,7 @@ class Conversation:
 
         return detail, targets
 
-    def _query_vector(self, api):
-        query = embedding_query(self.filters.get("role"), self.topic, self.skills)
-        if not query:
-            return None
+    def _query_vector(self, query, api):
         if api is None:
             return presets().get(query) if self.source == "local" else None
         key = (model_name(), query)
@@ -177,27 +171,14 @@ class Conversation:
         if self.source == "local" and api is None and text.strip() in presets():
             plan = {"intent": "search", "topic": text.strip()}
         detail, targets = self._apply_conditions(text, plan, given, numbers)
-        f = self.filters
-        track = f.get("track")
-        if track == "전체":
-            track = None
-        vector = None if targets else self._query_vector(api)
-        rows = candidates(track,self.source,vector)
-        if not rows and vector:
-            self.previous, self.selected = [], []
-            return [], False, "현재 전형에서 같은 모델로 임베딩된 공고를 찾지 못했어요. 검색 조건을 바꿔 주세요."
-        offline_role = f.get("role") if vector is None and not targets else None
-        hits = rank_jobs(rows, f, offline_role=offline_role)
-        if targets:
-            by_id = {r["posting_job_id"]:r for r in hits}
-            if not all(n in by_id for n in targets):
-                return [],True,"선택한 포지션은 현재 조건과 맞지 않아요. 조건을 바꾸거나 다시 검색해 주세요."
-            hits = [by_id[n] for n in targets]
+        hits = search_rows(self.topic, self.filters, profile=self.profile, source=self.source,
+                           vectorize=lambda query: self._query_vector(query, api), targets=targets)
+        if targets and not hits:
+            return [], True, "선택한 포지션은 현재 조건과 맞지 않아요. 조건을 바꾸거나 다시 검색해 주세요."
         if not hits:
             self.previous, self.selected = [], []
             scope = "진인프라 공고 7개 포지션" if self.source=="local" else "접수 중인 공고"
             return [],False,f"현재 {scope}에서 이 조건에 맞는 결과가 없어요. 지역이나 직무 조건을 넓혀 볼까요?"
-        hits = hits[:7]
         ids = [r["posting_job_id"] for r in hits]
         if not targets or not detail:
             self.previous = ids
