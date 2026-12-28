@@ -1,0 +1,479 @@
+"""v3 경계에서 가짜 조회 함수와 가짜 모델 응답을 사용한다. 외부 접속 없음."""
+import json
+import sys
+import unittest
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, patch
+
+from agent.chat import chat
+
+
+SOURCE = {
+    "posting_id": 2, "posting_job_id": 42, "company": "예시기업", "role": "데이터 분석",
+    "sector": "민간", "company_size": "중견기업", "source_url": None,
+    "location": "서울", "career": "신입", "employment_type": "정규직",
+    "experienced_min_years": None, "experienced_max_years": None, "excerpt": "SQL 활용 필수",
+}
+
+
+class ChatTest(unittest.TestCase):
+    def setUp(self):
+        # 팀원 모듈이 아직 없어도 공개 함수의 입력과 출력만 맞춰서 개발한다.
+        jobs = ModuleType("rag.jobs")
+        jobs.search_jobs = Mock(return_value=[SOURCE])
+        jobs.get_skill_stats = Mock()
+        jobs.get_job_detail = Mock(return_value={
+            **{k: v for k, v in SOURCE.items() if k != "excerpt"},
+            "requirements": [{"kind": "required", "name": "SQL", "evidence": "SQL 활용 필수",
+                              "applies_to": "공통", "keywords": ["SQL"]}],
+        })
+        roadmap = ModuleType("agent.roadmap")
+        roadmap.build_roadmap = Mock(return_value={
+            "status": "ok", "answer": "SQL 경험을 확인하세요.", "steps": [], "certificates": [],
+        })
+        modules = patch.dict(sys.modules, {"rag.jobs": jobs, "agent.roadmap": roadmap})
+        modules.start()
+        self.addCleanup(modules.stop)
+        self.jobs, self.roadmap = jobs, roadmap
+
+        self.requests = []
+        self.outputs = []
+        factory = patch("agent.chat.get_client")
+        self.factory = factory.start()
+        self.addCleanup(factory.stop)
+        client = self.factory.return_value.__enter__.return_value
+        client.responses.create.side_effect = self.respond
+
+    def respond(self, **request):
+        self.requests.append(request)
+        return self.outputs.pop(0)
+
+    def tool(self, name, **args):
+        call = SimpleNamespace(type="function_call", name=name, call_id="call_demo",
+                               arguments=json.dumps(args))
+        self.outputs.append(SimpleNamespace(status="completed", output=[call], output_text=""))
+
+    def answer(self, text):
+        self.outputs.append(SimpleNamespace(status="completed", output=[], output_text=text))
+
+    def test_search_then_analysis(self):
+        profile = {"skills": ["SQL"], "projects": ["비공개 프로젝트"]}
+        self.tool("search_jobs", query="SQL", filters={"career": "신입"}, top_k=2)
+        self.answer("SQL 활용이 필수인 공고입니다.")
+        reply = chat("신입 SQL 공고 2개 찾아줘", profile)
+        self.assertEqual(reply["status"], "ok")
+        self.jobs.search_jobs.assert_called_once_with(
+            query="SQL", filters={"career": "신입"}, top_k=2, profile=profile)
+        self.assertEqual(reply["answer"], "SQL 활용이 필수인 공고입니다.")
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("비공개 프로젝트", str(self.requests))
+        output = self.requests[1]["input"][-1]
+        self.assertEqual(output["type"], "function_call_output")
+        self.assertEqual(output["call_id"], "call_demo")
+        self.assertEqual(json.loads(output["output"]), reply["sources"])
+
+        self.tool("analyze_skills")
+        selected = reply["sources"][0]["posting_job_id"]
+        analysis = chat("선택한 공고에서 내가 충족한 조건은?", profile, selected)
+        self.jobs.get_job_detail.assert_called_once_with(42)
+        self.assertEqual(analysis["checks"][0]["result"], "met")
+        self.assertEqual(len(self.requests), 3)
+
+    def test_vague_request_asks_then_uses_the_reply(self):
+        profile = {}
+        first = chat("나 일하고 싶어", profile)
+        self.assertIn("어떤 일", first["answer"])
+        self.assertEqual(first["sources"], [])
+        self.factory.assert_not_called()
+        self.jobs.search_jobs.assert_not_called()
+
+        self.tool("save_profile", skills=["SQL"], preferences={"role": "데이터 분석"})
+        self.answer("SQL 활용 공고입니다.")
+        result = chat("SQL 할 줄 알고 데이터 분석에 관심 있어", profile)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(profile, {"skills": ["SQL"], "preferences": {"role": ["데이터 분석"]}})
+        self.jobs.search_jobs.assert_called_once_with(
+            query="데이터 분석 SQL", filters={}, top_k=5, profile=profile)
+        self.assertIn("데이터 분석 SQL", result["answer"])
+
+    def test_separate_profile_and_recommendation(self):
+        profile = {"projects": ["비공개 프로젝트"]}
+        self.tool("save_profile", career="신입", skills=["SQL", "Python"], certificates=["SQLD"],
+                  required_filters={"location": "서울", "employment_type": "정규직"})
+        chat("신입이고 SQL과 Python, SQLD가 있어. 서울에서만 일할 수 있고 정규직이면 좋겠어.", profile)
+        self.jobs.search_jobs.assert_not_called()
+        self.assertEqual(profile["required_filters"], {"location": "서울"})
+        self.assertEqual(profile["preferences"], {"employment_type": ["정규직"]})
+
+        self.tool("search_jobs")
+        self.answer("추천 공고입니다.")
+        reply = chat("나한테 맞는 공고 찾아줘", profile)
+        self.jobs.search_jobs.assert_called_once_with(
+            query="정규직 SQL Python SQLD", top_k=5, filters={"location": "서울", "career": "신입"},
+            profile=profile)
+        self.assertIn("필수 조건", reply["answer"])
+        self.assertNotIn("비공개 프로젝트", str(self.requests))
+        self.assertNotIn("비공개 프로젝트", reply["answer"])
+
+    def test_wish_uses_existing_profile(self):
+        self.tool("search_jobs")
+        self.answer("추천 공고입니다.")
+        reply = chat("저도 취업하고 싶어요!", {"skills": ["Python"]})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "Python")
+        self.assertEqual(reply["sources"], [SOURCE])
+
+    def test_combined_intro_and_search(self):
+        profile = {}
+        self.tool("search_jobs", query="Java", use_profile=True,
+                  filters={"location": "부산", "employment_type": "인턴"},
+                  profile_update={"skills": ["java"], "required_filters": {"location": "부산"},
+                                  "preferences": {"employment_type": "인턴"}})
+        self.answer("부산 채용공고입니다.")
+        chat("부산에서만 일할 수 있고 인턴이면 좋겠어. Java 할 줄 알아. 맞춤 추천해 줘", profile)
+        self.jobs.search_jobs.assert_called_once_with(
+            query="Java 인턴", top_k=5, filters={"location": "부산"}, profile=profile)
+        self.assertEqual(profile["skills"], ["java"])
+
+    def test_one_off_override_and_isolation(self):
+        profile = {"skills": ["SQL"], "required_filters": {"location": "서울"}}
+        self.tool("search_jobs", use_profile=True, filters={"location": "대전"})
+        self.answer("대전 공고입니다.")
+        chat("이번에는 대전에서 내 기술에 맞는 공고를 찾아줘", profile)
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "대전"})
+        self.assertEqual(profile["required_filters"]["location"], "서울")
+        self.tool("search_jobs", use_profile=True)
+        self.answer("서울 공고입니다.")
+        chat("나에게 맞는 공고 찾아줘", profile)
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "서울"})
+        self.jobs.search_jobs.reset_mock()
+        self.tool("search_jobs", use_profile=True)
+        self.assertIn("어떤 일", chat("나한테 맞는 공고 찾아줘", {})["answer"])
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_preference_change_and_no_match_do_not_relax_constraints(self):
+        profile = {"skills": ["SQL"], "required_filters": {"location": "서울"}}
+        self.tool("save_profile", skills=["sql", "Python"], preferences={"location": "부산"})
+        chat("SQL이랑 Python도 써. 이제 부산을 선호해", profile)
+        self.assertEqual(profile["skills"], ["SQL", "Python"])
+        self.assertEqual(profile["required_filters"], {})
+        self.tool("search_jobs", use_profile=True)
+        self.jobs.search_jobs.return_value = []
+        reply = chat("나한테 맞는 공고 찾아줘", profile)
+        self.assertEqual(reply["status"], "no_data")
+        self.jobs.search_jobs.assert_called_once_with(
+            query="부산 SQL Python", filters={}, top_k=5, profile=profile)
+
+    def test_statistics_ignore_personal_filters(self):
+        profile = {"career": "신입", "required_filters": {"location": "서울"}, "skills": ["SQL"]}
+        self.tool("get_skill_stats", skill="Python")
+        self.jobs.get_skill_stats.return_value = dict(skill="Python", matched=1, total=2, rate=0.5)
+        chat("전체 공고에서 Python 비율은?", profile)
+        self.jobs.get_skill_stats.assert_called_once_with(skill="Python")
+
+    def test_beginner_from_work_conditions_to_roadmap(self):
+        profile = {}
+        self.tool("save_profile", required_filters={"location": "서울"},
+                  preferences={"employment_type": "정규직"})
+        goal = chat("서울에서만 일할 수 있고 정규직이면 좋겠어요.", profile)
+        self.assertIn("공부", goal["answer"])
+        self.jobs.search_jobs.assert_not_called()
+        self.jobs.search_jobs.return_value = [
+            dict(SOURCE, posting_job_id=107, role="영업", excerpt="고객 상담"),
+            dict(SOURCE, posting_job_id=108, role="영업", excerpt="고객 관리"),
+            SOURCE, dict(SOURCE, posting_job_id=56, role="마케팅"),
+            dict(SOURCE, posting_job_id=89, role="웹 개발"),
+        ]
+        choices = chat("공부", profile)
+        self.assertEqual([row["posting_job_id"] for row in choices["sources"]], [107, 42, 56])
+        self.assertIn("SQL 활용 필수", choices["answer"])
+        self.assertIn("서울", choices["answer"])
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "서울"})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "정규직")
+        self.assertNotIn("_learning", self.jobs.search_jobs.call_args.kwargs["profile"])
+        self.jobs.get_job_detail.assert_not_called()
+        self.assertEqual(chat("9번", profile)["sources"], choices["sources"])
+
+        first = chat("2번째 공고에서 내가 충족한 조건은 뭐야?", profile, 42)
+        self.jobs.get_job_detail.assert_called_once_with(42)
+        self.assertIn("SQL 활용 필수", first["answer"])
+        self.assertEqual(first["checks"][0]["result"], "unknown")
+        self.assertIn("충족", chat("아직 준비한 게 없어", profile, 42)["answer"])
+        missing = chat("SQL은 해 본 적 없어요", profile, 42)
+        self.assertEqual(missing["checks"][0]["result"], "unmet")
+        self.assertIn("시간", missing["answer"])
+        self.roadmap.build_roadmap.assert_not_called()
+        self.roadmap.build_roadmap.return_value.update(
+            steps=[{"order": 1, "action": "보완", "name": "SQL"}], answer="SQL 기초를 연습하세요.")
+        final = chat("주 3시간", profile, 42)
+        analysis, public = self.roadmap.build_roadmap.call_args.args
+        self.assertEqual(analysis["sources"][0]["posting_job_id"], 42)
+        self.assertEqual(analysis["checks"], final["checks"])
+        self.assertNotIn("_learning", public)
+        self.assertIn("SELECT", final["answer"])
+        self.assertIn("주 3시간", final["answer"])
+        self.assertEqual(set(final), {"status", "answer", "checks", "sources", "stats"})
+        self.assertEqual(len(self.requests), 1)
+
+    def test_study_intent_one_message_and_two_messages(self):
+        first = "서울에서만 일할 수 있고 정규직이면 좋겠어요"
+        second = "준비한 게 없어서 공부부터 하고 싶어요"
+        changes = {"required_filters": {"location": "서울"}, "preferences": {"employment_type": "정규직"}}
+        self.tool("search_jobs", profile_update=changes)
+        chat(first + ". " + second, {})
+        combined = self.jobs.search_jobs.call_args.kwargs
+
+        profile = {}
+        self.tool("save_profile", **changes)
+        chat(first, profile)
+        self.tool("search_jobs", query="공부", filters={"role": "공부"},
+                  profile_update={"skills": ["공부"], "preferences": {"role": "공부"}})
+        chat(second, profile)
+        split = self.jobs.search_jobs.call_args.kwargs
+        for key in ("filters", "query", "top_k"):
+            self.assertEqual(combined[key], split[key])
+        self.assertEqual(split["filters"], {"location": "서울"})
+        self.assertEqual(split["query"], "정규직")
+        self.assertNotIn("공부", profile.get("skills", []))
+        self.assertNotIn("role", profile["preferences"])
+
+    def test_learning_intent_preserves_technical_and_compound_terms(self):
+        self.tool("search_jobs", query="SQL 공부")
+        chat("SQL 공부부터 하고 싶어", {})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "SQL")
+        self.tool("search_jobs", query="공부방 운영")
+        chat("공부방 운영을 배우고 싶어", {})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "공부방 운영")
+
+    def test_learning_request_with_unset_role_and_no_skills(self):
+        profile = {}
+        self.tool("search_jobs", profile_update={"required_filters": {"location": "부산"}})
+        options = chat("부산에서만 일할 수 있어. 스펙은 없고 처음부터 공부하고 싶어.", profile)
+        self.assertEqual(options["status"], "ok")
+        self.assertIn("직무", options["answer"])
+        self.jobs.search_jobs.assert_called_once_with(
+            query="", filters={"location": "부산"}, top_k=20,
+            profile={"required_filters": {"location": "부산"}})
+        self.assertEqual(profile.get("skills", []), [])
+
+    def test_no_skills_or_direction_and_no_search_results(self):
+        profile = {}
+        self.assertIn("공부", chat("준비한 게 없어요", profile)["answer"])
+        self.assertIn("지역", chat("공부", profile)["answer"])
+        self.jobs.search_jobs.assert_not_called()
+        self.jobs.search_jobs.return_value = []
+        self.tool("search_jobs", profile_update={"required_filters": {"location": "서울"}})
+        empty = chat("서울에서만 가능해요", profile)
+        self.assertEqual(empty["status"], "no_data")
+        self.assertIn("서울", empty["answer"])
+        self.assertEqual(self.jobs.search_jobs.call_count, 1)
+        self.assertEqual(profile["required_filters"], {"location": "서울"})
+        self.assertEqual(chat("아무거나", profile)["status"], "no_data")
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "서울"})
+
+    def test_ask_track_then_required_before_preferred(self):
+        profile = {"required_filters": {"location": "서울"}}
+        self.jobs.get_job_detail.return_value["requirements"] = [
+            {"kind": "preferred", "name": "Excel", "evidence": "Excel 우대", "applies_to": "공통"},
+            {"kind": "required", "name": "SQL", "evidence": "SQL 필수", "applies_to": "신입"},
+            {"kind": "required", "name": "Java", "evidence": "Java 필수", "applies_to": "경력"},
+        ]
+        chat("나 일하고 싶어", profile)
+        chat("공부", profile)
+        self.assertIn("전형", chat("1번", profile)["answer"])
+        first = chat("신입", profile)
+        self.assertIn("SQL 필수", first["answer"])
+        self.assertNotIn("Java", first["answer"])
+        second = chat("잘 모르겠어요", profile)
+        self.assertIn("Excel", second["answer"])
+        result = chat("네", profile)
+        self.assertEqual([c["result"] for c in result["checks"]], ["met", "unknown"])
+        self.roadmap.build_roadmap.assert_not_called()
+        self.assertNotIn("Excel", profile.get("skills", []))
+
+    def test_learning_confirmation_does_not_leak_to_another_job_or_session(self):
+        from agent.analysis import analyze_skills
+
+        profile = {"career": "신입"}
+        chat("나 일하고 싶어", profile)
+        chat("공부", profile)
+        chat("데이터 분석", profile)
+        chat("아니요", profile)
+        self.assertEqual(analyze_skills(42, profile)["checks"][0]["result"], "unmet")
+        self.assertEqual(analyze_skills(43, profile)["checks"][0]["result"], "unknown")
+        self.assertEqual(analyze_skills(42, {})["checks"][0]["result"], "unknown")
+        self.jobs.get_job_detail.return_value["requirements"][0]["evidence"] = "SQL 실무 필수"
+        self.assertEqual(analyze_skills(42, profile)["checks"][0]["result"], "unknown")
+        chat("상담 종료", profile)
+        self.assertNotIn("_learning", profile)
+        self.assertEqual(profile["career"], "신입")
+
+    def test_apply_now_keeps_the_regular_search_path(self):
+        profile = {"career": "신입"}
+        chat("나 일하고 싶어", profile)
+        direct = chat("바로 지원", profile)
+        self.assertEqual(direct["sources"], [SOURCE])
+        self.assertNotIn("_learning", profile)
+        self.jobs.get_job_detail.assert_not_called()
+
+    def test_study_first_preserves_preference_and_only_location(self):
+        profile = {}
+        self.tool("search_jobs", profile_update={
+            "career": "신입", "required_filters": {"location": "서울", "employment_type": "정규직"},
+        })
+        reply = chat("신입이고 서울 근무만 가능해요. 정규직이면 좋겠어요. 공부부터 해보고 싶어요.", profile)
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "서울", "career": "신입"})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "정규직")
+        self.assertNotIn("지원할 공고를 찾을까요", reply["answer"])
+
+    def test_skipping_remainder_does_not_invent_missing_experience(self):
+        profile = {"career": "신입"}
+        reqs = self.jobs.get_job_detail.return_value["requirements"]
+        reqs.append(dict(reqs[0], name="Python", evidence="Python 필수"))
+        chat("나 일하고 싶어", profile)
+        chat("공부", profile)
+        chat("1번 공고", profile)
+        chat("아니요", profile)
+        question = chat("나머지 건너뛰기", profile)
+        self.assertIn("시간", question["answer"])
+        self.assertEqual([c["result"] for c in question["checks"]], ["unmet", "unknown"])
+        self.assertIn("시간", chat("주 0시간", profile)["answer"])
+        self.roadmap.build_roadmap.assert_not_called()
+        chat("건너뛰기", profile)
+        self.assertEqual(self.roadmap.build_roadmap.call_args.args[0]["checks"], question["checks"])
+
+    def test_known_skill_needs_no_question_or_plan(self):
+        profile = {"skills": ["SQL"]}
+        self.tool("search_jobs")
+        chat("어떤 직무부터 공부하고 싶어요", profile)
+        reply = chat("1번 공고", profile)
+        self.assertEqual(reply["checks"][0]["result"], "met")
+        self.roadmap.build_roadmap.assert_not_called()
+        self.jobs.get_job_detail.assert_called_once_with(42)
+
+    def test_exploration_asks_about_work_not_qualifications(self):
+        profile = {}
+        self.tool("search_jobs")
+        first = chat("아직 목표가 없고 공부부터 하고 싶어", profile)
+        self.assertIn("근무", first["answer"])
+        self.jobs.search_jobs.assert_not_called()
+        reply = chat("아무거나", profile)
+        self.assertEqual(reply["sources"], [SOURCE])
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "")
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {})
+        self.assertNotIn("skills", profile)
+
+    def test_filter_only_search(self):
+        self.tool("search_jobs", filters={"career": "신입"})
+        self.answer("신입 공고입니다.")
+        chat("신입 공고를 보여줘", {})
+        self.jobs.search_jobs.assert_called_once_with(
+            query="", filters={"career": "신입"}, top_k=5, profile={})
+
+    def test_public_institution_filter(self):
+        self.tool("get_skill_stats", skill="Java", filters={"company_size": "공공기관", "role": "전산직"})
+        self.jobs.get_skill_stats.return_value = dict(skill="Java", matched=1, total=2, rate=0.5)
+        reply = chat("공공기관 전산직 Java 비율은?", {})
+        self.jobs.get_skill_stats.assert_called_once_with(
+            skill="Java", filters={"company_size": "국내 공공기관·공기업", "role": "전산직"})
+        self.assertIn("공공기관·공기업", reply["answer"])
+
+    def test_detail(self):
+        self.tool("get_job_detail")
+        self.answer("SQL 활용이 필수입니다.")
+        reply = chat("필수 조건이 뭐야?", {}, 42)
+        self.assertEqual(reply["sources"], [dict(SOURCE, excerpt="[공통 · 필수] SQL 활용 필수")])
+        self.assertIn("공통 · 필수", self.requests[1]["input"][-1]["output"])
+        self.assertFalse(self.requests[0]["parallel_tool_calls"])
+
+    def test_roadmap_uses_current_analysis(self):
+        self.tool("build_roadmap")
+        reply = chat("로드맵 알려줘", {}, 42)
+        analysis, profile = self.roadmap.build_roadmap.call_args.args
+        self.assertEqual(analysis["checks"][0]["result"], "unknown")
+        self.assertEqual(profile, {})
+        self.assertEqual(reply["answer"], "SQL 경험을 확인하세요.")
+        self.assertEqual(set(reply), {"status", "answer", "sources", "checks", "stats"})
+
+    def test_missing_selection_and_followup(self):
+        self.tool("get_job_detail")
+        self.assertIn("골라", chat("자세히 보여 줘", {})["answer"])
+        self.jobs.get_job_detail.assert_not_called()
+        self.answer("어떤 직무를 찾으세요?")
+        self.assertEqual(chat("그거", {})["answer"], "어떤 직무를 찾으세요?")
+
+    def test_roadmap_does_not_run_when_job_is_missing(self):
+        self.tool("build_roadmap")
+        self.jobs.get_job_detail.return_value = None
+        self.assertEqual(chat("어떻게 준비해?", {}, 42)["status"], "no_data")
+        self.roadmap.build_roadmap.assert_not_called()
+
+    def test_incomplete_model_response_cannot_run_a_tool(self):
+        self.tool("search_jobs", query="SQL")
+        self.outputs[0].status = "incomplete"
+        self.assertEqual(chat("SQL 공고", {})["status"], "error")
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_failed_explanation_is_not_an_empty_search(self):
+        self.tool("search_jobs", query="SQL")
+        self.answer("")
+        self.assertEqual(chat("SQL 공고", {})["status"], "error")
+
+    def test_missing_track_preserves_question(self):
+        self.tool("build_roadmap")
+        self.jobs.get_job_detail.return_value["requirements"][0]["applies_to"] = "경력"
+        reply = chat("로드맵을 짜 줘", {}, 42)
+        self.assertIn("신입", reply["answer"])
+        self.roadmap.build_roadmap.assert_not_called()
+
+    def test_statistics(self):
+        self.tool("get_skill_stats", skill="SQL", filters={"location": "서울"})
+        stats = {"skill": "SQL", "matched": 1, "total": 4, "rate": 0.25}
+        self.jobs.get_skill_stats.return_value = stats
+        reply = chat("서울에서 SQL 언급 비율은?", {})
+        self.jobs.get_skill_stats.assert_called_once_with(skill="SQL", filters={"location": "서울"})
+        self.assertEqual(reply["stats"], stats)
+        self.assertIn("25.0%", reply["answer"])
+        self.assertIn("서울", reply["answer"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_no_population_is_different_from_no_matches(self):
+        for total, rate, status in [(0, None, "no_data"), (4, 0, "ok")]:
+            with self.subTest(total=total):
+                self.tool("get_skill_stats", skill="SQL")
+                self.jobs.get_skill_stats.return_value = dict(skill="SQL", matched=0, total=total, rate=rate)
+                reply = chat("SQL 언급 통계", {})
+                self.assertEqual(reply["status"], status)
+                self.assertEqual(reply["stats"]["rate"], rate)
+
+    def test_invalid_tool_requests_do_not_run(self):
+        for name, args in [("other", {}), ("get_job_detail", {"posting_job_id": 123}),
+                           ("search_jobs", {"query": "", "top_k": 21}),
+                           ("search_jobs", {"query": "", "filters": {"location": ["서울"]}}),
+                           ("get_skill_stats", {"skill": " "})]:
+            with self.subTest(name=name, args=args):
+                self.tool(name, **args)
+                self.assertEqual(chat("공고 관련 질문", {}, 42)["status"], "error")
+        self.jobs.search_jobs.assert_not_called()
+        self.jobs.get_job_detail.assert_not_called()
+        self.jobs.get_skill_stats.assert_not_called()
+
+    def test_empty_and_service_errors(self):
+        self.assertEqual(chat("  ", {})["status"], "error")
+        self.factory.assert_not_called()
+        self.tool("search_jobs", query="")
+        self.jobs.search_jobs.return_value = []
+        self.assertEqual(chat("공고 검색", {})["status"], "no_data")
+        self.tool("search_jobs", query="")
+        self.jobs.search_jobs.side_effect = RuntimeError("DB 내부 메시지")
+        with self.assertLogs(level="WARNING"):
+            reply = chat("공고 검색", {})
+        self.assertEqual(reply["status"], "error")
+        self.assertNotIn("DB 내부 메시지", reply["answer"])
+        self.factory.side_effect = RuntimeError("모델 장애")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(chat("통계 조회", {})["status"], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()
