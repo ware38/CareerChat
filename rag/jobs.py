@@ -95,39 +95,39 @@ def get_skill_stats(skill: str, filters: dict | None = None) -> dict:
     return dict(skill=skill, matched=matched, total=len(rows), rate=matched/len(rows) if rows else None)
 
 
+def similarity_order(rows):
+    """포지션별 최고 유사도와 그 원문을 선택한다. 동점과 일반 조회는 ID 순이다."""
+    results = []
+    for row in rows:
+        if not row["requirements"]:
+            continue
+        best = max(row["requirements"], key=lambda req: req.get("similarity", -float("inf")))
+        results.append(dict(row, best=best, similarity=best.get("similarity")))
+    return sorted(results, key=lambda r: (r["similarity"] is None, -(r["similarity"] or 0), r["posting_job_id"]))
+
+
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
-                *, profile: dict | None = None, semantic: bool = False) -> list[dict]:
+                *, profile: dict | None = None, semantic: bool = True) -> list[dict]:
+    """profile은 팀 호출 규격을 위해 받는다. 검색 조건은 filters로 전달한다."""
     if type(top_k) is not int or not 1 <= top_k <= 20:
         raise ValueError("top_k는 1~20")
-    prefs = (profile or {}).get("preferences", {})
-    if prefs.keys() - FIELDS or any(not isinstance(v, list) for v in prefs.values()):
-        raise ValueError("선호 조건은 필드별 배열입니다.")
+    query = query.strip()
     vector = None
-    if semantic and query.strip():
+    if semantic and query:
         from rag.vectors import query_vector
-        vector = query_vector(query.strip())
-    return _rank(query, filters, top_k, prefs, vector)
-
-
-def _rank(query, filters, top_k, prefs, vector):
+        vector = query_vector(query)
     with connect() as db:
         rows = _rows(db, filters, active=True, vector=vector)
-    ranked = []
-    for row in rows:
+    results = []
+    for row in similarity_order(rows):
         requirements = row.pop("requirements")
-        if vector is not None:
-            if not requirements:
-                continue
-            best = max(requirements, key=lambda r: r["similarity"])
-            row.update(excerpt=best["evidence"], similarity=best["similarity"])
-        else:
+        best = row.pop("best")
+        row["excerpt"] = best["evidence"]
+        if vector is None:
+            row.pop("similarity")
             row["excerpt"] = " / ".join(q["evidence"] for q in requirements)
-        text = " ".join(str(v) for k, v in row.items() if k in FIELDS | {"company","excerpt"} and v)
-        if vector is None and query.strip().casefold() not in text.casefold():
-            continue
-        score = sum(next((len(options)-i for i, value in enumerate(options)
-                          if row[key] == value or (key == "career" and row[key] == "신입·경력"
-                                                   and value in ("신입", "경력"))), 0)
-                    for key, options in prefs.items())
-        ranked.append((-score, -row.get("similarity", 0), row["posting_job_id"], row))
-    return [item[-1] for item in sorted(ranked)[:top_k]]
+            text = " ".join(str(v) for k, v in row.items() if k in FIELDS | {"company", "excerpt"} and v)
+            if query.casefold() not in text.casefold():
+                continue
+        results.append(row)
+    return results[:top_k]

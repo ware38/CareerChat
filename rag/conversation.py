@@ -101,7 +101,7 @@ class Conversation:
         hits, detail, answer = self.retrieve(text, plan, api)
         mode = "OpenAI · 공고 검색"
         if hits and not answer:
-            answer = evidence_answer(text, hits, detail, self.skills)
+            answer = evidence_answer(text, hits, detail)
         if hits and not answer:
             if progress:
                 progress("지원 조건을 대조하고 있어요…")
@@ -113,8 +113,12 @@ class Conversation:
         return self._finish(text, hits, detail, answer, mode)
 
     def _finish(self, text, hits, detail, answer, mode):
-        answer = answer or evidence_answer(text, hits, detail, self.skills) or fallback_answer(text, hits, detail)
+        answer = answer or evidence_answer(text, hits, detail) or fallback_answer(text, hits, detail)
         sources = source_cards(hits)
+        if hits and not detail:
+            mode += " · " + ("코사인 유사도순" if hits[0]["similarity"] is not None else "조건 조회 · ID순")
+            if self.filters.get("prefer"):
+                mode += " · 선호 지역 외 공고 포함"
         note = "\n".join(f"{i}. {s['title']}" for i,s in enumerate(sources,1)) if not detail else ""
         self.history.extend([{"role":"user","content":text},{"role":"assistant","content":answer+"\n"+note}])
         return dict(answer=answer,sources=sources,detail=detail,mode=mode)
@@ -134,16 +138,10 @@ class Conversation:
                 "추천" in text or any(k in given for k in ("region","employment","role","track"))):
             plan["intent"] = "search"
         f = self.filters
-        if not numbers and "priority" in given:
-            f["priority"] = given["priority"]
-            plan["intent"] = "search"
-        elif given.get("prefer"):
-            f["priority"] = "근무지"
-        elif "region" in given and f.get("priority") == "근무지":
-            f.pop("priority")
         if not numbers and plan.get("intent") == "search":
             if plan.get("role") and role_key(plan["role"]) != role_key(f.get("role", "")):
                 self.exact_role = False
+                self.topic = ""
             if re.search(r"(?:DBA|관리자|엔지니어|분석가?|직무|해외\s*영업|engineer|analyst|administrator)\s*(?:공고\s*)?만|대안\s*제외|정확히\s*일치", text, re.I):
                 self.exact_role = True
             elif re.search(r"비슷한|유사\s*직무|관련\s*직무|대안도", text):
@@ -165,20 +163,18 @@ class Conversation:
         return detail, targets
 
     def _query_vector(self, api):
-        vector = None
-        if self.topic:
-            if api is not None:
-                key = (model_name(), self.topic)
-                if key not in self.vectors:
-                    self.vectors[key] = (key[0],embed([self.topic],key[0],api)[0])
-                vector = self.vectors[key]
-            elif self.source=="local":
-                options = presets()
-                matches = [(sum(t in k for t in self.topic.split()),v) for k,v in options.items()]
-                score, candidate = max(matches,key=lambda kv:kv[0],default=(0,None))
-                vector = candidate if score else None
-
-        return vector
+        role = self.filters.get("role", "전체")
+        topic = self.topic.strip() or (role if role != "전체" else "")
+        terms = [topic, *(skill for skill in self.skills if skill.casefold() not in topic.casefold())]
+        query = " ".join(dict.fromkeys(terms)).strip()
+        if not query:
+            return None
+        if api is None:
+            return presets().get(query) if self.source == "local" else None
+        key = (model_name(), query)
+        if key not in self.vectors:
+            self.vectors[key] = (key[0], embed([query], key[0], api)[0])
+        return self.vectors[key]
 
     def retrieve(self, text, plan, api=None):
         """대상 선택 → 공고 조회 → 순위 계산 → 다음 질문용 ID 저장."""
@@ -187,6 +183,8 @@ class Conversation:
         if any(n<1 or n>len(self.previous) for n in numbers):
             return [], True, "직전 목록에 없는 번호예요. 목록에 표시된 번호를 골라 주세요."
 
+        if self.source == "local" and api is None and text.strip() in presets():
+            plan = {"intent": "search", "topic": text.strip()}
         detail, targets = self._apply_conditions(text, plan, given, numbers)
         f = self.filters
         track = f.get("track")
@@ -195,10 +193,11 @@ class Conversation:
         vector = None if targets else self._query_vector(api)
         rows = candidates(track,self.source,vector)
         if not rows and vector:
-            rows = candidates(track,self.source)
+            self.previous, self.selected = [], []
+            return [], False, "현재 전형에서 같은 모델로 임베딩된 공고를 찾지 못했어요. 검색 조건을 바꿔 주세요."
         role = f.get("role","전체")
 
-        hits = rank_jobs(rows, self.profile, f, track, targets,
+        hits = rank_jobs(rows, f, targets,
                          allow_related=not detail and not self.exact_role)
         if targets:
             by_id = {r["posting_job_id"]:r for r in hits}

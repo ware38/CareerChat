@@ -7,7 +7,7 @@ Python 3.12에서 동기 함수와 JSON 호환 dict를 사용한다. 표의 경�
 | 담당 · 모듈 | 함수 | 호출자 | 반환 |
 |---|---|---|---|
 | B · agent/parser.py | `parse_posting(raw_text, client=None)` | A 수집기 | company, jobs. 실제 파서 추출 실패 시 PostingParseError |
-| A · rag/jobs.py | `search_jobs(query, filters=None, top_k=5, *, profile=None, semantic=False)` | 화면 또는 B | 추천순 Source 목록. 결과 없으면 [] |
+| A · rag/jobs.py | `search_jobs(query, filters=None, top_k=5, *, profile=None, semantic=True)` | 화면 또는 B | 추천순 Source 목록. 결과 없으면 [] |
 | A · rag/jobs.py | `get_job_detail(posting_job_id)` | B 또는 상세 화면 | 포지션 한 건과 requirements 전체. 미존재 시 None |
 | A · rag/jobs.py | `get_skill_stats(skill, filters=None)` | B | skill, matched, total, rate |
 | B · agent/analysis.py | `analyze_skills(posting_job_id, profile)` | 화면 또는 B의 chat | 포지션 한 건에 대한 Reply |
@@ -57,7 +57,7 @@ def prepare_for_job(profile, selected_id):
 - profile은 dict다. 미입력 키는 생략하고 목록은 문자열 배열을 쓴다. 빈 배열만으로 역량이 없다고 단정하지 않는다. 지원 전형 career는 신입 또는 경력이다. 전형별 요건이 있는데 전형이 누락되면 먼저 질문한다.
 - query와 message, skill은 문자열이다. 빈 query는 전체 후보, 빈 message는 error다. top_k는 1~20 정수다.
 - filters는 필수 조건이다. role, location, career, employment_type, company_size, sector에 단일 문자열을 넣고 여러 키는 모두 만족해야 한다. 신입·경력 동시 모집과 경력 무관은 양쪽에 포함한다.
-- preferences는 같은 키에 선호순 배열을 넣는다. 예시에서 정규직은 2점, 인턴은 1점, 나머지는 0점이다. 필드별 점수를 합산한다. 실제 검색은 접수 중인 공고에 필수 조건을 적용하고 관련 후보 안에서 선호 점수, 검색 유사도, ID 오름차순 순으로 정렬한 뒤 top_k를 적용한다. 점수와 유사도는 높은 순이다.
+- profile과 preferences는 연동을 위해 유지하며 순위에 가산하지 않는다. 기본 검색은 검색어 임베딩을 생성하고 포지션별 최고 코사인 유사도 내림차순, 동점은 ID 오름차순으로 정렬한다. 검색어가 없거나 키워드 조회(`semantic=False`)를 선택하면 임베딩 호출 없이 ID순으로 조회한다.
 - 고용형태는 정규직, 계약직, 인턴, 채용연계형 인턴, 기타, 미확인(null)이다. 경력 최소·최대는 0 이상 정수 또는 null이다. 신입에게 경력자 전용 연수를 적용하지 않는다.
 
 ## 4. 반환값과 예외

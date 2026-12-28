@@ -45,22 +45,13 @@ def response(reply):
                 st.markdown(f'<div class="ref">{title}<br><small>{escape(item["header"])}</small><br>'
                             f'{escape(item["evidence"])}</div>', unsafe_allow_html=True)
             elif not reply["detail"]:
-                label = {"required":"관련 직무 · 필수 · ", "preferred":"관련 직무 · 우대 · "}.get(item.get("related_kind"), "")
-                overlap = "　".join(f'{name} 키워드 일치 · {escape(", ".join(item[key]))}'
-                                   for name, key in (("필수", "matched_required"), ("우대", "matched_preferred"))
-                                   if item.get(key))
-                notes = [escape(s) for s in item.get("reasons", [])]
-                if overlap:
-                    notes.append(overlap)
-                reason = "<small>" + "　".join(notes) + "</small><br>" if notes else ""
-                check = item.get("check")
-                extra = ("<br><small>내 프로필에서 확인할 필수 요건 · " + escape(check) + "</small>"
-                         if check and check != item["evidence"] else "")
-                if check == item["evidence"] and not label:
-                    label = "확인할 필수 요건 · "
+                label = "관련 직무 · " if item.get("related_kind") else ""
+                label += {"required": "필수 · ", "preferred": "우대 · "}.get(item.get("kind"), "")
+                similarity = item.get("similarity")
+                metric = f" · 유사도 {similarity:.3f}" if similarity is not None else ""
                 st.markdown(f'<div class="ref"><b>{i}.</b>{title}　<small>{escape(item["company"])} · '
-                            f'{escape(item["employment"] or "고용형태 미기재")}</small><br>'
-                            f'{reason}{label}{escape(item["evidence"])}{extra}</div>',unsafe_allow_html=True)
+                            f'{escape(item["employment"] or "고용형태 미기재")}{metric}</small><br>'
+                            f'{label}{escape(item["evidence"])}</div>',unsafe_allow_html=True)
             else:
                 links.append(title)
         if links:
@@ -97,8 +88,10 @@ def render():
     if not turns and "pending" not in st.session_state:
         st.markdown('<div class="hero">'+ICON+'<h1>어떤 일을 찾고 있어요?</h1>'
                     '<p>쌓아 온 경험이나 원하는 근무 조건을 편하게 말해 주세요.<br>'
-                    '공고를 찾아보고, 어떤 점이 유리한지 함께 살펴볼게요.</p></div>',unsafe_allow_html=True)
+                    '관련 공고와 검색 근거가 된 원문을 함께 보여드려요.</p></div>',unsafe_allow_html=True)
         prompts = list(PROMPTS)
+        if source == "local" and not online:
+            prompts[1] = ("클라우드 교육과정과 협업 경험", ":material/cloud_queue:")
         if source == "supabase":
             prompts[3] = ("전산세무 2급이 있어. 회계 신입 공고 추천해줘", ":material/calculate:")
             if online:

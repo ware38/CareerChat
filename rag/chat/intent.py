@@ -21,10 +21,6 @@ def explicit(text):
         r"(\d+)\s*번(?:째)?|(첫|한|두|세|네|다섯|여섯|일곱)\s*번째", text)]
     if ids:
         data["numbers"] = list(dict.fromkeys(ids))
-    priority = re.search(r"(보유\s*역량|기술\s*스택|기술|스킬|역량|직무|근무지|지역)(?:을|를|이|가)?\s*(?:최우선|우선|위주|중심|중시)", text)
-    if priority:
-        name = priority[1]
-        data["priority"] = "근무지" if name in ("지역","근무지") else "직무" if name == "직무" else "보유 역량"
     for area in AREAS:
         if area in text:
             soft = re.search(rf"{area}(?:에서|을|를|이|가|쪽)?\s*(?:최우선|우선|선호)|(?:가능하면|가급적|우선)\s*{area}", text)
@@ -66,7 +62,7 @@ def offline_plan(text):
     override = info.get("role")
     info["intent"] = ("compare" if "비교" in text else "detail" if "numbers" in info or
                       re.search("필수|우대|자격|필요|보완|부족|더 준비|미확인|조건은",text) else "search")
-    if re.search("다시 추천|전체 공고|전체 포지션",text) or ("priority" in info and "numbers" not in info):
+    if re.search("다시 추천|전체 공고|전체 포지션",text):
         info["intent"] = "search"
     for term in ("클라우드 SE","필드 엔지니어","기술 컨설팅","상주 엔지니어","기술영업","백엔드","프론트엔드","DBA","데이터 분석"):
         if term.lower() in text.lower():
@@ -106,7 +102,7 @@ def role_key(role):
 
 def reference_role(text, last_role):
     plan = offline_plan(text)
-    if any(k in plan for k in ("numbers", "region", "track", "employment", "priority")):
+    if any(k in plan for k in ("numbers", "region", "track", "employment")):
         return None
     if re.search(r"추천|비교|(?<!경영)지원|합격|적합|판정|내가|내\s*스펙|보유|있는데|(?:이|그|저|선택한)\s*공고|해당|일정|로드맵|찾아줘|공고\s*보여", text):
         return None

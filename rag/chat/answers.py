@@ -42,7 +42,7 @@ def reference_reply(text, role, search_skill_evidence):
                     sources=examples, detail=True, mode="직무 참고 자료 · B등급")
 
 
-def evidence_answer(text, rows, detail, skills):
+def evidence_answer(text, rows, detail):
     """같은 기술의 필수·우대 문구가 다를 때 원문으로 구분한다."""
     if not rows or (detail and len(rows) != 1):
         return None
@@ -53,12 +53,7 @@ def evidence_answer(text, rows, detail, skills):
                          + "** · " + " ".join(r["evidence"].split()) for r in items)
     heading = f"**{row['company']} · {title(row)}**"
     if detail and re.search("부족|보완|더 준비|미확인", text) and not re.search("자격증|우대", text):
-        checks = row.get("checks", [])
-        if checks:
-            return (heading + "\n\n프로필에 아직 언급되지 않은 기술이나 자격증이 포함된 필수 요건이에요. "
-                    "실제 보유 여부와 경험을 확인해 주세요.\n\n" + lines(checks))
-        return (heading + "\n\n현재 비교할 수 있는 필수 키워드 중 미확인 항목은 없어요. "
-                "경험과 학력 등 나머지 필수 조건은 원문을 확인해 주세요.\n\n"
+        return (heading + "\n\n공고에 명시된 필수 요건이에요. 내 역량과의 비교는 역량 분석에서 확인해 주세요.\n\n"
                 + lines([r for r in reqs if r["kind"] == "required"]))
     if detail and ("자격증" in text or CERTIFICATE.search(text)):
         named = {s.casefold() for s in CERTIFICATE.findall(text)}
@@ -75,19 +70,11 @@ def evidence_answer(text, rows, detail, skills):
         elif re.search(r"필수(?:\s*조건)?만", text):
             certs = [q for q in certs if q["kind"] == "required"]
         return heading + "\n\n" + (lines(certs) or "해당 구분에는 언급이 없어요.")
-    if not detail and re.search(r"개발\s*경험[이가은는]*\s*(?:전혀\s*)?없", text):
-        years = [r for r in reqs if r["kind"] == "required" and
-                 re.search(r"개발\s*경험.{0,8}\d+\s*년\s*이상", r["evidence"]) and
-                 "이에 준하는" not in r["evidence"]]
-        if years:
-            return heading + "\n\n말씀하신 경험으로는 다음 필수 조건을 충족하기 어려워요.\n\n" + lines(years)
-    tags = set() if detail else {skill_key(s) for s in skills}
     by_kind = {"required": set(), "preferred": set()}
     matches = []
     for req in reqs:
         keywords = {k.casefold() for k in req["keywords"]}
-        related = {k for k in keywords if skill_key(k) in tags or
-                   re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", text.casefold())}
+        related = {k for k in keywords if re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", text.casefold())}
         if related:
             matches.append(req)
             by_kind[req["kind"]].update(related)
@@ -128,7 +115,6 @@ def fallback_answer(text, rows, detail):
 def source_cards(hits):
     return [dict(id=r["posting_job_id"],title=title(r),company=r["company"],url=r["source_url"],
                     evidence=r["best"]["evidence"],
-                    reasons=r["reasons"], check=r["check"],
-                    matched_required=r["matched_required"], matched_preferred=r["matched_preferred"],
-                    **({"related_kind":r["best"]["kind"]} if r.get("related") else {}),
+                    similarity=r["similarity"], kind=r["best"]["kind"], reasons=["관련 요건"] if r.get("related") else [],
+                    **({"related_kind": r["best"]["kind"]} if r.get("related") else {}),
                     employment=r["employment_type"]) for r in hits]
