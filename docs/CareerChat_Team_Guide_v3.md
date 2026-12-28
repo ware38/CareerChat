@@ -9,7 +9,7 @@
 | 제공자 | 공통 호출 규격 | 호출 결과 |
 |---|---|---|
 | B | `parse_posting(raw_text, client=None)` | `company`, `jobs` |
-| A | `search_jobs(query, filters=None, top_k=5, *, profile=None)` | 기본값은 벡터 유사도순. `semantic=False`는 키워드 조회. profile은 순위에 가산하지 않는다 |
+| A | `search_jobs(query, filters=None, top_k=5, *, profile=None)` | 기본 검색은 role을 검색어에 합쳐 벡터 유사도순으로 정렬한다. `semantic=False`는 키워드 조회. profile은 순위에 가산하지 않는다 |
 | A | `get_job_detail(posting_job_id)` | 포지션 한 건과 전체 요건. 없으면 `None` |
 | A | `get_skill_stats(skill, filters=None)` | `skill`, `matched`, `total`, `rate` |
 | B | `analyze_skills(posting_job_id, profile)` | `status`, `answer`, `sources`, `checks`, `stats` |

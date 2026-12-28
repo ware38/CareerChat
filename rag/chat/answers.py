@@ -115,6 +115,5 @@ def fallback_answer(text, rows, detail):
 def source_cards(hits):
     return [dict(id=r["posting_job_id"],title=title(r),company=r["company"],url=r["source_url"],
                     evidence=r["best"]["evidence"],
-                    similarity=r["similarity"], kind=r["best"]["kind"], reasons=["관련 요건"] if r.get("related") else [],
-                    **({"related_kind": r["best"]["kind"]} if r.get("related") else {}),
+                    similarity=r["similarity"], kind=r["best"]["kind"],
                     employment=r["employment_type"]) for r in hits]

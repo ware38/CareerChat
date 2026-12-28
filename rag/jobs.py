@@ -106,6 +106,18 @@ def similarity_order(rows):
     return sorted(results, key=lambda r: (r["similarity"] is None, -(r["similarity"] or 0), r["posting_job_id"]))
 
 
+def embedding_query(role, topic, skills=()):
+    """희망 직무와 업무, 기술을 하나의 검색 문장으로 만든다."""
+    role = (role or "").strip()
+    topic = (topic or "").strip()
+    terms = [role] if role and role != "전체" else []
+    for term in (topic, *skills):
+        term = term.strip()
+        if term and term.casefold() not in {t.casefold() for t in terms}:
+            terms.append(term)
+    return " ".join(terms)
+
+
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
                 *, profile: dict | None = None, semantic: bool = True) -> list[dict]:
     """profile은 팀 호출 규격을 위해 받는다. 검색 조건은 filters로 전달한다."""
@@ -113,6 +125,9 @@ def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
         raise ValueError("top_k는 1~20")
     query = query.strip()
     vector = None
+    if semantic:
+        filters = dict(filters or {})
+        query = embedding_query(filters.pop("role", None), query)
     if semantic and query:
         from rag.vectors import query_vector
         vector = query_vector(query)

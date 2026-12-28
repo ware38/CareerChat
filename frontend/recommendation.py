@@ -45,8 +45,7 @@ def response(reply):
                 st.markdown(f'<div class="ref">{title}<br><small>{escape(item["header"])}</small><br>'
                             f'{escape(item["evidence"])}</div>', unsafe_allow_html=True)
             elif not reply["detail"]:
-                label = "관련 직무 · " if item.get("related_kind") else ""
-                label += {"required": "필수 · ", "preferred": "우대 · "}.get(item.get("kind"), "")
+                label = {"required": "필수 · ", "preferred": "우대 · "}.get(item.get("kind"), "")
                 similarity = item.get("similarity")
                 metric = f" · 유사도 {similarity:.3f}" if similarity is not None else ""
                 st.markdown(f'<div class="ref"><b>{i}.</b>{title}　<small>{escape(item["company"])} · '

@@ -56,7 +56,7 @@ def prepare_for_job(profile, selected_id):
 
 - profile은 dict다. 미입력 키는 생략하고 목록은 문자열 배열을 쓴다. 빈 배열만으로 역량이 없다고 단정하지 않는다. 지원 전형 career는 신입 또는 경력이다. 전형별 요건이 있는데 전형이 누락되면 먼저 질문한다.
 - query와 message, skill은 문자열이다. 빈 query는 전체 후보, 빈 message는 error다. top_k는 1~20 정수다.
-- filters는 필수 조건이다. role, location, career, employment_type, company_size, sector에 단일 문자열을 넣고 여러 키는 모두 만족해야 한다. 신입·경력 동시 모집과 경력 무관은 양쪽에 포함한다.
+- 기본 검색에서 filters.role은 query와 함께 임베딩하며 제목 일치를 요구하지 않는다. semantic=False인 경우에만 role을 정확히 일치시킨다. 필수 조건인 location, career, employment_type, company_size, sector에 단일 문자열을 넣고 여러 키는 모두 만족해야 한다. 신입·경력 동시 모집과 경력 무관은 양쪽에 포함한다.
 - profile과 preferences는 연동을 위해 유지하며 순위에 가산하지 않는다. 기본 검색은 검색어 임베딩을 생성하고 포지션별 최고 코사인 유사도 내림차순, 동점은 ID 오름차순으로 정렬한다. 검색어가 없거나 키워드 조회(`semantic=False`)를 선택하면 임베딩 호출 없이 ID순으로 조회한다.
 - 고용형태는 정규직, 계약직, 인턴, 채용연계형 인턴, 기타, 미확인(null)이다. 경력 최소·최대는 0 이상 정수 또는 null이다. 신입에게 경력자 전용 연수를 적용하지 않는다.
 

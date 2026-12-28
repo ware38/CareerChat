@@ -9,6 +9,7 @@ from rag import statistics
 from rag.chat import llm
 from rag.chat.answers import evidence_answer, fallback_answer, reference_reply, source_cards
 from rag.chat.intent import explicit, offline_plan, reference_role, role_key
+from rag.jobs import embedding_query
 from rag.models import client, setting
 from rag.profile import describe, snapshot, update
 from rag.recommend import candidates, presets, rank_jobs
@@ -26,7 +27,6 @@ class Conversation:
     facts: dict = field(default_factory=dict)
     topic: str = ""
     vectors: dict = field(default_factory=dict)
-    exact_role: bool = False
     reference_topic: str = ""
 
     @property
@@ -138,14 +138,8 @@ class Conversation:
                 "추천" in text or any(k in given for k in ("region","employment","role","track"))):
             plan["intent"] = "search"
         f = self.filters
-        if not numbers and plan.get("intent") == "search":
-            if plan.get("role") and role_key(plan["role"]) != role_key(f.get("role", "")):
-                self.exact_role = False
-                self.topic = ""
-            if re.search(r"(?:DBA|관리자|엔지니어|분석가?|직무|해외\s*영업|engineer|analyst|administrator)\s*(?:공고\s*)?만|대안\s*제외|정확히\s*일치", text, re.I):
-                self.exact_role = True
-            elif re.search(r"비슷한|유사\s*직무|관련\s*직무|대안도", text):
-                self.exact_role = False
+        if plan.get("role") and role_key(plan["role"]) != role_key(f.get("role", "")):
+            self.topic = ""
         for key in ("region","employment","role","track","years","prefer"):
             if plan.get(key) is not None:
                 f[key] = plan[key]
@@ -163,10 +157,7 @@ class Conversation:
         return detail, targets
 
     def _query_vector(self, api):
-        role = self.filters.get("role", "전체")
-        topic = self.topic.strip() or (role if role != "전체" else "")
-        terms = [topic, *(skill for skill in self.skills if skill.casefold() not in topic.casefold())]
-        query = " ".join(dict.fromkeys(terms)).strip()
+        query = embedding_query(self.filters.get("role"), self.topic, self.skills)
         if not query:
             return None
         if api is None:
@@ -195,10 +186,8 @@ class Conversation:
         if not rows and vector:
             self.previous, self.selected = [], []
             return [], False, "현재 전형에서 같은 모델로 임베딩된 공고를 찾지 못했어요. 검색 조건을 바꿔 주세요."
-        role = f.get("role","전체")
-
-        hits = rank_jobs(rows, f, targets,
-                         allow_related=not detail and not self.exact_role)
+        offline_role = f.get("role") if vector is None and not targets else None
+        hits = rank_jobs(rows, f, offline_role=offline_role)
         if targets:
             by_id = {r["posting_job_id"]:r for r in hits}
             if not all(n in by_id for n in targets):
@@ -213,9 +202,4 @@ class Conversation:
         if not targets or not detail:
             self.previous = ids
         self.selected = ids if detail and len(ids)==1 else []
-        if hits[0].get("related"):
-            return hits, False, (
-                f"현재 조건에 맞는 **{role}** 공고는 없어요. "
-                "다른 직무 중 관련 기술이 필수 또는 우대 요건에 나온 공고를 골랐어요. "
-                "번호를 고르면 해당 공고의 지원 조건을 확인해 드릴게요.")
         return hits, detail, None
