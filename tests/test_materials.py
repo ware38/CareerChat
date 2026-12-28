@@ -1,0 +1,97 @@
+"""API 키 없이 실행: python -m unittest tests.test_materials -v"""
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+
+from agent import materials
+from agent.materials import MATERIALS, build, search
+from agent.roadmap import build_roadmap
+
+
+class FakeClient:
+    """글자에 '리눅스/서버'가 있으면 한쪽, 없으면 다른 쪽을 가리키는 가짜 임베딩."""
+    def __init__(self, fail=False):
+        self.embeddings, self.responses, self.fail, self.prompts = self, NS(create=self.answer), fail, []
+
+    def create(self, model, input):
+        if self.fail:
+            raise OSError
+        rows = [NS(index=i, embedding=[1.0, 0.0] if "서버" in t else [0.0, 1.0]) for i, t in enumerate(input)]
+        return NS(data=rows[::-1])  # 순서가 뒤바뀌어 와도 맞춰야 한다
+
+    def answer(self, **kwargs):
+        self.prompts.append(kwargs["input"])
+        return NS(output_text='{"1": "할 일"}')
+
+
+class MaterialsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "vectors.json"
+
+    def titles(self, rows):
+        return [m["title"] for _, m in rows]
+
+    def test_자료_형식(self):
+        self.assertEqual(len({m["url"] for m in MATERIALS}), len(MATERIALS))
+        for m in MATERIALS:
+            self.assertTrue(m["url"].startswith("https://") and m["topics"] and m["summary"])
+
+    def test_주제어_검색은_비슷한_이름을_구별한다(self):
+        found = search(["JavaScript", "Java", "용접"])
+        self.assertEqual(self.titles(found["JavaScript"]), ["MDN 웹 개발 학습하기"])
+        self.assertEqual(self.titles(found["Java"]), ["Dev.java 학습"])
+        self.assertEqual(found["용접"], [])
+
+    def test_이름이_달라도_의미로_찾는다(self):
+        client = FakeClient()
+        build(client, self.path)
+        found = search(["서버 관리"], client, top_k=5, path=self.path)["서버 관리"]
+        self.assertIn("Linux 명령줄 입문", self.titles(found))
+        self.assertTrue(all("서버" in m["summary"] for _, m in found))
+
+    def test_경험_안내는_주제어가_맞을_때만_나온다(self):
+        class Same(FakeClient):
+            def create(self, model, input):
+                return NS(data=[NS(index=i, embedding=[1.0, 0.0]) for i, _ in enumerate(input)])
+        client = Same()
+        build(client, self.path)
+        found = search(["서버 운영 경험", "실무 경험"], client, top_k=20, path=self.path)
+        self.assertNotIn("고용24 자기소개서 작성 가이드", self.titles(found["서버 운영 경험"]))
+        self.assertEqual(self.titles(found["실무 경험"])[0], "고용24 자기소개서 작성 가이드")
+
+    def test_의미_검색이_놓친_말은_별칭으로_찾는다(self):
+        found = search(["형상관리 도구 사용", "인프라 구축 및 운영", "캠페인 운영 경험", "데이터 추출 및 가공"])
+        self.assertEqual([self.titles(r)[0].split()[0] for r in found.values()], ["Pro", "AWS", "Google", "pandas"])
+
+    def test_자료가_바뀌면_옛_벡터를_쓰지_않는다(self):
+        client = FakeClient()
+        build(client, self.path)
+        with patch.object(materials, "MATERIALS", MATERIALS[:-1]):
+            self.assertEqual(search(["서버 관리"], client, path=self.path)["서버 관리"], [])
+
+    def test_임베딩이_실패하면_주제어로_찾는다(self):
+        build(FakeClient(), self.path)
+        with redirect_stdout(StringIO()):
+            found = search(["SQL"], FakeClient(fail=True), path=self.path)
+        self.assertEqual(self.titles(found["SQL"]), ["PostgreSQL 튜토리얼"])
+
+    def test_찾은_자료를_모델에_근거로_주고_링크를_붙인다(self):
+        client = FakeClient()
+        check = dict(kind="required", name="SQL", evidence="SQL 필수", result="unmet")
+        data = dict(status="ok", answer="", sources=[{}], checks=[check], stats=None)
+        with patch("agent.roadmap.get_schedules", return_value=[]):
+            out = build_roadmap(data, {}, client=client)
+        self.assertEqual(json.loads(client.prompts[0])["steps"][0]["material"]["title"], "PostgreSQL 튜토리얼")
+        self.assertIn("(https://www.postgresql.org/docs/current/tutorial.html)", out["answer"])
+        self.assertEqual(list(out), ["status", "answer", "steps", "certificates"])
+
+
+if __name__ == "__main__":
+    unittest.main()

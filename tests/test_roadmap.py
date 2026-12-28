@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from agent.certificates import find_certificates, get_schedules, parse_schedule, plan_rounds, related_certificates
+from agent.materials import search
 from agent.roadmap import build_roadmap
 
 SOURCE = {"posting_job_id": 101, "company": "예시기업", "role": "데이터 분석"}
@@ -48,6 +49,9 @@ class RoadmapTest(unittest.TestCase):
         patcher = patch("agent.roadmap.get_schedules", side_effect=lambda name: [{"name": name}])
         patcher.start()
         self.addCleanup(patcher.stop)
+        materials = patch("agent.roadmap.search", side_effect=lambda names, client: search(names))
+        materials.start()
+        self.addCleanup(materials.stop)
 
     def test_명세_예시와_같은_순서(self):
         out = offline(analysis(check("SQL", "met"), check("Python 프로젝트 경험", "unknown", "preferred")))
@@ -81,12 +85,15 @@ class RoadmapTest(unittest.TestCase):
 
     def test_조언에_날짜가_있으면_쓰지_않는다(self):
         data = analysis(check("Java", "unmet"))
-        self.assertEqual(build_roadmap(data, {}, client=FakeClient(text("1. Java: 과제")))["answer"], "1. Java: 과제")
-        self.assertNotIn("3월", build_roadmap(data, {}, client=FakeClient(text("3월 2일 시험")))["answer"])
+        answer = build_roadmap(data, {}, client=FakeClient(text('{"1": "과제"}')))["answer"]
+        self.assertTrue(answer.startswith("1. Java: 과제\n\n**참고 자료**"))
+        self.assertNotIn("3월", build_roadmap(data, {}, client=FakeClient(text('{"1": "3월 2일 시험"}')))["answer"])
 
     def test_모델_장애에도_순서는_나온다(self):
         with redirect_stdout(StringIO()):
             out = build_roadmap(analysis(check("Java", "unmet")), {}, client=FakeClient(OSError()))
+            broken = build_roadmap(analysis(check("Java", "unmet")), {}, client=FakeClient(text("잘린 답")))
+        self.assertEqual(broken["answer"], out["answer"])
         self.assertEqual((out["status"], len(out["steps"])), ("ok", 1))
 
 

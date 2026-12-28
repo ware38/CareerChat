@@ -4,13 +4,17 @@ import os
 import re
 
 from agent.certificates import find_certificates, get_schedules, related_certificates
+from agent.materials import search
 
 MAX_CERTIFICATES = 3
+MAX_MATERIALS = 4
 ADVICE_RULES = """너는 취업 준비를 돕는 상담사다. 주어진 준비 순서를 바탕으로 한국어 존댓말로 조언한다.
-- 주어진 순서대로 항목마다 한 줄씩, '1. 항목: 할 일' 형식으로 쓴다.
+- 각 번호(order)의 조언을 그 번호 칸에 한두 문장으로 쓴다. 번호와 항목 이름은 다시 쓰지 않는다.
 - '보완'은 일주일 안에 시작할 수 있는 구체적인 연습 과제를 제안한다.
-- '확인'은 경험이 있는지 묻는 질문으로 쓴다. 경험이 없다고 단정하지 않는다.
+- '확인'은 경험이나 자격이 있는지 묻고, 없다면 무엇부터 하면 좋을지 이어서 쓴다. 경험이 없다고 단정하지 않는다.
 - 우대 조건이 부족해도 지원할 수 있다. 합격 가능성은 말하지 않는다.
+- material이 있으면 그 자료의 내용에 맞춰 할 일을 제안하고 자료 이름을 말한다. 없는 자료를 지어내지 않는다.
+- 링크 주소는 쓰지 않는다.
 - 날짜와 시험 일정은 쓰지 않는다. 사용자가 말하지 않은 경험을 지어내지 않는다."""
 
 
@@ -40,24 +44,54 @@ def _basic_answer(steps):
     return "\n".join(lines)
 
 
-def _advice(client, steps, checks, profile):
+def _pick_materials(steps, client):
+    """준비 순서대로 학습 자료를 찾는다. 같은 자료는 한 번만 쓴다."""
+    found = search([s["name"] for s in steps], client)
+    picked = {}
+    for s in steps:
+        for _, item in found[s["name"]]:
+            if len(picked) < MAX_MATERIALS and item not in picked.values():
+                picked[s["name"]] = item
+    return picked
+
+
+def _links(materials):
+    """링크는 모델이 쓰지 않고 저장한 자료에서 그대로 붙인다."""
+    if not materials:
+        return ""
+    return "\n\n**참고 자료**\n" + "\n".join(
+        f"- {name}: [{m['title']}]({m['url']}) ({m['language']})" for name, m in materials.items())
+
+
+def _format(steps):
+    """항목마다 조언 칸을 하나씩 만들어 모델이 항목을 늘리거나 빠뜨리지 못하게 한다."""
+    keys = [str(s["order"]) for s in steps]
+    schema = dict(type="object", properties={k: dict(type="string") for k in keys},
+                  required=keys, additionalProperties=False)
+    return dict(format=dict(type="json_schema", name="advice", strict=True, schema=schema))
+
+
+def _advice(client, steps, checks, profile, materials):
     """모델이 쓴 조언. 실패하거나 날짜를 지어내면 기본 문장을 쓴다."""
     basic = _basic_answer(steps)
     if client is None:
         return basic
     kinds = {c["name"]: "필수" if c["kind"] == "required" else "우대" for c in checks}
-    data = dict(steps=[dict(s, kind=kinds[s["name"]]) for s in steps],
+    data = dict(steps=[dict(s, kind=kinds[s["name"]], material={k: materials[s["name"]][k] for k in ("title", "summary")}
+                             if s["name"] in materials else None) for s in steps],
                 profile={k: profile[k] for k in ("major", "career", "skills", "certificates", "projects")
                          if profile.get(k)})
     try:
         response = client.responses.create(
             model=os.getenv("LLM_MODEL", "gpt-4o-mini"), instructions=ADVICE_RULES,
-            input=json.dumps(data, ensure_ascii=False), store=False)
-        text = response.output_text.strip()
+            input=json.dumps(data, ensure_ascii=False), text=_format(steps), store=False)
+        advice = json.loads(response.output_text)
+        lines = [" ".join(advice[str(s["order"])].split()) for s in steps]
     except Exception as error:  # 모델 장애가 나도 준비 순서는 보여준다
         print(f"[조언 생성 실패] {type(error).__name__}")
         return basic
-    return basic if not text or re.search(r"20\d\d|\d{1,2}월\s*\d{1,2}일", text) else text
+    text = "\n".join(f"{s['order']}. {s['name']}: {line}" for s, line in zip(steps, lines))
+    return basic if not all(lines) or re.search(r"20\d\d|\d{1,2}월\s*\d{1,2}일|https?://", text) else text
 
 
 def _default_client():
@@ -83,4 +117,6 @@ def build_roadmap(analysis: dict, profile: dict, *, client=None) -> dict:
     client = client or _default_client()
     certificates = [row for name in _pick_certificates(checks, profile)
                     for row in get_schedules(name)]
-    return dict(out, answer=_advice(client, steps, checks, profile), steps=steps, certificates=certificates)
+    materials = _pick_materials(steps, client)
+    answer = _advice(client, steps, checks, profile, materials) + _links(materials)
+    return dict(out, answer=answer, steps=steps, certificates=certificates)

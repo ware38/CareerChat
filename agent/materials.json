@@ -1,0 +1,198 @@
+[
+  {
+    "title": "파이썬 자습서",
+    "url": "https://docs.python.org/ko/3/tutorial/index.html",
+    "language": "한국어",
+    "topics": [
+      "Python",
+      "파이썬"
+    ],
+    "summary": "파이썬 공식 입문 자습서. 제어 흐름, 자료 구조, 모듈, 클래스, 예외 처리를 예제로 배운다. 다른 언어를 조금 해 본 사람에게 맞다."
+  },
+  {
+    "title": "PostgreSQL 튜토리얼",
+    "url": "https://www.postgresql.org/docs/current/tutorial.html",
+    "language": "영어",
+    "topics": [
+      "SQL",
+      "PostgreSQL",
+      "MySQL",
+      "Oracle",
+      "DBMS",
+      "데이터베이스",
+      "쿼리"
+    ],
+    "summary": "SQL과 관계형 데이터베이스 입문. 테이블 만들기, 조회, 조인, 집계 함수, 수정과 삭제, 뷰와 트랜잭션을 실습한다."
+  },
+  {
+    "title": "SQLD 등 데이터 자격검정 안내",
+    "url": "https://www.dataq.or.kr",
+    "language": "한국어",
+    "topics": [
+      "SQLD",
+      "SQLP"
+    ],
+    "summary": "한국데이터산업진흥원의 SQL 개발자(SQLD) 등 데이터 자격시험의 응시자격, 접수 절차, 응시료 공식 안내."
+  },
+  {
+    "title": "데이터분석 준전문가(ADsP) 소개",
+    "url": "https://www.dataq.or.kr/www/sub/a_06.do",
+    "language": "한국어",
+    "topics": [
+      "ADsP"
+    ],
+    "summary": "데이터 이해, 데이터분석 기획, 데이터분석을 다루는 ADsP 자격의 정의와 시험 과목 공식 안내."
+  },
+  {
+    "title": "pandas 시작하기",
+    "url": "https://pandas.pydata.org/docs/getting_started/index.html",
+    "language": "영어",
+    "topics": [
+      "pandas",
+      "데이터 분석",
+      "데이터분석",
+      "전처리"
+    ],
+    "summary": "파이썬 데이터 분석 라이브러리 pandas 입문. 표 데이터 읽기, 골라내기, 그래프, 요약 통계, 표 합치기를 배운다.",
+    "aliases": [
+      "데이터 추출",
+      "데이터 가공",
+      "추출 및 가공"
+    ]
+  },
+  {
+    "title": "정보처리기사 시험정보",
+    "url": "https://www.q-net.or.kr/crf005.do?id=crf00503s02&jmCd=1320",
+    "language": "한국어",
+    "topics": [
+      "정보처리기사",
+      "정보처리산업기사"
+    ],
+    "summary": "큐넷의 정보처리기사 시험 일정, 수수료, 출제기준. 출제기준으로 공부 범위를 정할 수 있다."
+  },
+  {
+    "title": "Linux 명령줄 입문",
+    "url": "https://documentation.ubuntu.com/desktop/en/latest/tutorial/the-linux-command-line-for-beginners/",
+    "language": "영어",
+    "topics": [
+      "Linux",
+      "리눅스",
+      "Unix",
+      "쉘",
+      "셸"
+    ],
+    "summary": "우분투 공식 리눅스 터미널 입문. 폴더 이동, 파일 다루기, 명령어 연결, 관리자 권한을 실습한다. 서버 운영의 기초다."
+  },
+  {
+    "title": "AWS Skill Builder 디지털 교육",
+    "url": "https://aws.amazon.com/training/digital/",
+    "language": "영어",
+    "topics": [
+      "AWS",
+      "클라우드",
+      "Cloud",
+      "Azure",
+      "GCP"
+    ],
+    "summary": "AWS가 제공하는 클라우드 온라인 교육. 무료 과정으로 클라우드 개념, 서버, 네트워크, 보안의 기초를 배운다.",
+    "aliases": [
+      "인프라"
+    ]
+  },
+  {
+    "title": "Pro Git 한국어판",
+    "url": "https://git-scm.com/book/ko/v2",
+    "language": "한국어",
+    "topics": [
+      "Git",
+      "GitHub",
+      "버전 관리",
+      "협업"
+    ],
+    "summary": "Git 공식 책의 한국어판. Git 기초, 브랜치, GitHub 협업 방법을 다룬다.",
+    "aliases": [
+      "형상관리",
+      "형상 관리"
+    ]
+  },
+  {
+    "title": "Dev.java 학습",
+    "url": "https://dev.java/learn/",
+    "language": "영어",
+    "topics": [
+      "Java",
+      "자바",
+      "Spring",
+      "JSP"
+    ],
+    "summary": "자바 공식 학습 사이트. 언어 기초, 컬렉션과 스트림 API, 모듈, JVM 도구를 순서대로 배운다. 백엔드 개발의 기초다."
+  },
+  {
+    "title": "MDN 웹 개발 학습하기",
+    "url": "https://developer.mozilla.org/ko/docs/Learn_web_development",
+    "language": "한국어",
+    "topics": [
+      "HTML",
+      "CSS",
+      "JavaScript",
+      "자바스크립트",
+      "React",
+      "프론트엔드",
+      "웹 개발"
+    ],
+    "summary": "초보자를 위한 웹 개발 과정. HTML, CSS, JavaScript부터 접근성, 성능, 서버 개발까지 다룬다."
+  },
+  {
+    "title": "Excel 도움말 및 학습",
+    "url": "https://support.microsoft.com/ko-kr/excel",
+    "language": "한국어",
+    "topics": [
+      "Excel",
+      "엑셀",
+      "컴퓨터활용능력",
+      "OA",
+      "스프레드시트"
+    ],
+    "summary": "마이크로소프트의 엑셀 공식 도움말. 교육 비디오, 함수, 피벗 테이블, 차트 사용법을 배운다. 사무와 회계 업무의 기초다."
+  },
+  {
+    "title": "Google 디지털 마케팅 학습 안내",
+    "url": "https://grow.google/intl/en_in/guide-digital-marketing-skills/",
+    "language": "영어",
+    "topics": [
+      "마케팅",
+      "광고",
+      "GA",
+      "콘텐츠 기획",
+      "SNS"
+    ],
+    "summary": "구글의 디지털 마케팅 입문 안내. 온라인 광고, 캠페인 관리, 구글 애널리틱스 과정을 소개한다. 콘텐츠 기획과 홍보 준비에 맞다.",
+    "aliases": [
+      "캠페인"
+    ]
+  },
+  {
+    "title": "GitHub 프로필로 이력서 보완하기",
+    "url": "https://docs.github.com/ko/account-and-profile/tutorials/using-your-github-profile-to-enhance-your-resume",
+    "language": "한국어",
+    "topics": [
+      "프로젝트 경험",
+      "포트폴리오"
+    ],
+    "summary": "개발 프로젝트 경험을 포트폴리오로 정리하는 방법. 대표 프로젝트를 고르고 README와 코드를 다듬어 채용 담당자에게 보여 준다.",
+    "exact_only": true
+  },
+  {
+    "title": "고용24 자기소개서 작성 가이드",
+    "url": "https://www.work24.go.kr/wk/r/d/1111/resumeSelfIntroGuide4.do",
+    "language": "한국어",
+    "topics": [
+      "업무 경험",
+      "실무 경험",
+      "직무 경험",
+      "인턴 경험"
+    ],
+    "summary": "직무 경험과 경력을 STAR 기법으로 구체적으로 쓰는 방법, 지원동기와 입사 후 포부 작성법을 안내한다.",
+    "exact_only": true
+  }
+]
