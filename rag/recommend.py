@@ -35,8 +35,10 @@ def conditions(filters=None, profile=None):
         raise ValueError("지원 전형은 신입 또는 경력입니다.")
     if result["track"] != "경력":
         result["years"] = None
-    elif result["years"] is not None and (type(result["years"]) is not int or result["years"] < 0):
-        raise ValueError("경력 연수는 0 이상의 정수입니다.")
+    elif result["years"] is not None:
+        years = result["years"]
+        if type(years) not in (int, float) or not 0 <= years <= 100:
+            raise ValueError("경력 연수는 0~100 사이의 숫자여야 합니다.")
     return result
 
 
