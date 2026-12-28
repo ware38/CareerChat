@@ -5,11 +5,25 @@
 ## 1. 수집
 
 ```powershell
-python -m ingestion.entry --status
-python -m ingestion.entry --target 500
+python -m ingestion.crawl --mode all --status
+python -m ingestion.crawl --mode entry --status
 ```
 
-목표는 `entry03`에 쌓인 접수 중 포지션 수다. 500개를 이미 확보했다면 목표를 올려 재개한다. 전체 직무 수집은 `python -m ingestion.night --status`로 확인한다. 특정 검색어만 수집하려면 `python -m ingestion.crawl --keyword "백엔드" --limit 10 --out data/raw/backend02`처럼 새 폴더를 지정한다.
+`--status`는 검색 요청 없이 현재 진행 상황만 확인한다. 수집을 재개할 때는 아래에서 원하는 명령 하나를 실행한다.
+
+```powershell
+python -m ingestion.crawl --mode all --target 4000
+python -m ingestion.crawl --mode entry --target 500
+```
+
+| 모드 | 목표 기준 | 기존 기록 |
+|---|---|---|
+| `all` | 검수본과 수집 큐를 합친 접수 중 고유 포지션 수 | `data/raw/night01` |
+| `entry` | 신입 지원 가능 표시가 있는 공고에서 새로 확보한 접수 중 포지션 수 | `data/raw/entry03` |
+
+두 모드의 수량은 합산하지 않는다. 목표를 이미 달성했다면 더 큰 값을 지정해야 추가 수집한다. 기존 큐와 검색 이력을 자동으로 이어받으며 신입 모드는 페이지 기록도 유지한다. 이전의 `night`, `entry` 독립 실행 명령은 위 모드로 대체했다.
+
+특정 검색어는 `python -m ingestion.crawl --keyword "백엔드" --limit 10 --out data/raw/backend02`처럼 새 폴더를 지정한다. 해당 폴더의 미처리 공고는 `python -m ingestion.crawl --resume --out data/raw/backend02`로 재개한다.
 
 ## 2. 검수 및 임베딩
 

@@ -1,18 +1,23 @@
-"""잡코리아 검색 첫 페이지 또는 URL 목록을 읽어 검수용 포지션 JSON을 만든다."""
+"""잡코리아 공고 수집. 개별 검색과 전체·신입 목표 수집을 지원한다."""
 import argparse
 import json
 import re
-from subprocess import TimeoutExpired
+from contextlib import nullcontext
+from datetime import datetime
 from http.client import HTTPException
-from pathlib import Path
 from itertools import zip_longest
+from pathlib import Path
+from subprocess import TimeoutExpired
+from time import sleep
 from urllib.error import HTTPError
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 
 from bs4 import BeautifulSoup
 
+from ingestion.core import collection
+from ingestion.core.collection import checkpoint, read
 from ingestion.core.supplement import Supplement
-from ingestion.jobkorea import JobKorea, ROOT, identify, inspect_page, prepare
+from ingestion.jobkorea import JobKorea, KST, ROOT, identify, inspect_page, prepare
 
 
 def links(html):
@@ -53,12 +58,6 @@ def exclude_previous(items, folders):
         previous = json.loads((folder / "queue.json").read_text(encoding="utf-8-sig"))
         seen.update(item["number"] for item in previous if item["status"] in ("done", "review"))
     return [item for item in items if item["number"] not in seen]
-
-
-def checkpoint(path, items):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf8")
-    temp.replace(path)
 
 
 def combined(page, catalog):
@@ -168,20 +167,142 @@ def process(client, folder, items, limit, retry=False, ocr=False):
     print(path, {k:sum(i["status"]==k for i in items) for k in ("done","review","failed","pending")})
 
 
+def entry_urls(html):
+    for card in BeautifulSoup(html, "html.parser").select('[data-sentry-component="CardJob"]'):
+        text = card.get_text(" ", strip=True)
+        if re.search(r"신입|경력\s*무관", text) and not re.search(r"신입\s*(?:지원\s*)?불가|경력자만", text):
+            yield from links(str(card))
+
+
+def search_page(client, folder, word, page, pages, entry):
+    if page == 1:
+        html = client.search(word)
+        if entry:
+            pages[word] = sorted(set(collection.page_numbers(html, word)))
+            checkpoint(folder / "pages.json", pages)
+    else:
+        html = client._get(ROOT + "/Search/?" + urlencode({"stext": word, "Page_No": page}))
+    urls = list(entry_urls(html) if entry else links(html))
+    return queue(urls) if urls else []
+
+
+def run_collection(folder, target, entry, status=False):
+    """기존 수집 폴더를 이어서 사용한다. 목표 단위는 접수 중인 고유 포지션이다."""
+    def inventory():
+        if not entry:
+            return collection.inventory(folder.parents[1])
+        keys = set()
+        collection.add_positions(keys, folder, items)
+        return keys
+
+    def show():
+        label = "신규" if entry else "누적"
+        print(datetime.now(KST).strftime("%m-%d %H:%M"), f"{label} 접수 중 원본 {len(keys)}/{target}",
+              "공고", dict(collection.counts(items)), flush=True)
+
+    path = folder / "queue.json"
+    items = read(path) if path.exists() else []
+    keys = inventory()
+    show()
+    if status or len(keys) >= target:
+        return
+
+    history = folder / "searches.json"
+    searches = read(history) if history.exists() else {}
+    pages_path = folder / "pages.json"
+    pages = read(pages_path) if entry and pages_path.exists() else {}
+    tasks = collection.search_tasks(folder, searches, pages, entry)
+    items = collection.prepare(folder, searches.values(), entry=entry)
+    client = collection.ScaleClient()
+    day = datetime.now(KST).date()
+    while len(keys) < target:
+        if collection.blocked(items):
+            raise SystemExit("접근 제한 기록으로 수집 중단")
+        if day != datetime.now(KST).date():
+            day = datetime.now(KST).date()
+            keys = inventory()
+            if len(keys) >= target:
+                break
+        pending = [item for item in items if item["status"] == "pending"]
+        if not pending:
+            for _ in range(2 if entry else 6):
+                task = next(tasks, None)
+                if task is None:
+                    break
+                word, page, key = task
+                try:
+                    searches[key] = search_page(client, folder, word, page, pages, entry)
+                except (HTTPError, PermissionError):
+                    raise
+                except (OSError, HTTPException) as exc:
+                    if entry:
+                        raise
+                    print(word, type(exc).__name__, flush=True)
+                    sleep(30)
+                    continue
+                checkpoint(history, searches)
+                print("검색", key, len(searches[key]), flush=True)
+            items = collection.prepare(folder, searches.values(), entry=entry)
+            if task is None and not collection.counts(items)["pending"]:
+                print("검색어 소진")
+                break
+            continue
+        batch = pending[:min(6 if entry else 12, target-len(keys))]
+        process(client, folder, items, len(batch))
+        collection.add_positions(keys, folder, batch)
+        show()
+        if any(i["status"] == "pending" for i in batch) or collection.blocked(batch):
+            raise SystemExit("수집 중단 · 접근 상태 확인 필요")
+        if len(batch) >= (3 if entry else 5) and all(i["status"] == "failed" for i in batch):
+            if entry:
+                raise SystemExit("연속 실패로 중단")
+            sleep(120)
+
+
+def collect_mode(mode, target, status):
+    entry = mode == "entry"
+    folder = Path("data/raw") / ("entry03" if entry else "night01")
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        with collection.exclusive(folder, wait=not entry and not status):
+            if status:
+                print("중지 또는 완료")
+            with collection.awake() if not entry and not status else nullcontext():
+                run_collection(folder, target, entry, status)
+    except collection.Busy:
+        print("실행 중")
+        if status:
+            run_collection(folder, target, entry, status=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--mode", choices=("all", "entry"), help="전체 직무 또는 신입 대상 수집 재개")
+    parser.add_argument("--target", type=int, help="접수 중 포지션 목표 (all 4000, entry 500)")
+    parser.add_argument("--status", action="store_true", help="수집하지 않고 모드별 진행 상황 조회")
     source.add_argument("--keyword",action="append",help="검색어마다 --keyword 반복, 검색 결과 교차 수집")
     source.add_argument("--urls",type=Path,help="UTF-8 파일, 한 줄에 공고 URL 하나")
     source.add_argument("--html",type=Path,help="저장한 검색 결과 HTML")
     source.add_argument("--resume",action="store_true",help="미처리 공고 이어받기")
     source.add_argument("--retry",action="store_true",help="실패 및 검토 대상만 재수집")
-    parser.add_argument("--limit",type=int,default=5)
+    parser.add_argument("--limit", type=int, help="개별 수집 공고 수 (기본 5)")
     parser.add_argument("--exclude", action="append", type=Path, default=[],
                         help="이미 처리한 공고를 제외할 이전 수집 폴더. 여러 번 지정 가능")
     parser.add_argument("--ocr",action="store_true",help="Windows 한국어 OCR 검수용 원문 추출")
-    parser.add_argument("--out",type=Path,default=Path("data/raw/crawl"))
-    args=parser.parse_args()
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    if args.mode:
+        if args.limit is not None or args.out or args.exclude or args.ocr:
+            parser.error("--mode에는 --target과 --status만 사용할 수 있습니다.")
+        if args.target is not None and args.target < 1:
+            parser.error("--target은 1 이상이어야 합니다.")
+        return collect_mode(args.mode, args.target or (500 if args.mode == "entry" else 4000), args.status)
+    if args.status or args.target is not None:
+        parser.error("--target과 --status에는 --mode all 또는 --mode entry가 필요합니다.")
+    args.out = args.out or Path("data/raw/crawl")
+    if args.limit is None:
+        args.limit = 5
     if args.exclude and (args.resume or args.retry):
         parser.error("--exclude는 새 목록을 만들 때만 사용할 수 있습니다.")
     if args.limit < 1:
