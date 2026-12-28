@@ -36,8 +36,12 @@ def candidates(track, source, vector=None, *, sizes=False):
         return read_rows(db)
 
 
-def tokens(text):
-    return [s.strip() for s in re.split(r"[,，\n]", text) if s.strip()]
+# 직무 적합도, 보유 역량, 지역 일치 순서
+WEIGHTS = {
+    "직무": (70, 20, 10),
+    "보유 역량": (30, 60, 10),
+    "근무지": (30, 15, 55),
+}
 
 
 DATA_TERMS = re.compile(
@@ -107,87 +111,109 @@ def major_match(req, major):
             and not re.search("무관|제외|불가|비전공", text))
 
 
+def _eligible(row, profile, region, strict, employment, text):
+    """지원 조건과 검색어를 확인하고 해당 전형의 요건만 남긴다."""
+    if employment != "전체" and row["employment_type"] != employment:
+        return None
+    track = profile.get("career")
+    if track in ("신입", "경력") and row.get("career") in ("신입", "경력") and track != row["career"]:
+        return None
+    if track == "경력":
+        years = profile.get("experience_years")
+        lo, hi = row.get("experienced_min_years"), row.get("experienced_max_years")
+        if years is not None and ((lo is not None and years < lo) or (hi is not None and years > hi)):
+            return None
+    local = region != "전국" and (row["location"] or "").startswith(region)
+    if strict and region != "전국" and not local:
+        return None
+    reqs = [r for r in row["requirements"] if track not in ("신입", "경력")
+            or r.get("applies_to", "공통") in ("공통", track)]
+    if not reqs:
+        return None
+    matches = [r for r in reqs if text and text in r["evidence"].casefold()]
+    if text and not matches and text not in (row["company"]+" "+row["role"]).casefold():
+        return None
+    return reqs, matches or reqs, local
+
+
+def _score(row, reqs, evidence, local, tags, major, region, weights, title_fit):
+    """공고별 점수와 화면에 보여 줄 근거를 함께 계산한다."""
+    required, preferred, interest = skill_matches(reqs, tags)
+    major_hits = [r for r in reqs if major and major_match(r, major)]
+    if major_hits:
+        major_hits.sort(key=lambda r: r.get("kind") != "required")
+        weight = 1 if major_hits[0]["kind"] == "required" else .5
+        interest = (interest * min(4, len(tags)) + weight) / (min(4, len(tags)) + 1)
+    hits = sorted(required + preferred)
+    job_weight, skill_weight, region_weight = weights
+
+    def evidence_score(req):
+        strength = skill_matches([req], tags)[2]
+        if req in major_hits:
+            strength += (1 if req["kind"] == "required" else .5) / (len(tags) + 1)
+        return job_weight * req.get("similarity", 0) + skill_weight * strength
+
+    best = max(evidence, key=evidence_score)
+    similarity = max(q.get("similarity", 0) for q in evidence)
+    if title_fit:
+        similarity = .65 * similarity + .35 * title_fit
+    score = job_weight * similarity + skill_weight * interest + region_weight * local
+    reasons = []
+    if title_fit:
+        reasons.append("희망 직무 일치")
+    if major_hits:
+        reasons.append(("필수" if major_hits[0]["kind"] == "required" else "우대") + " 전공 언급 · " + major)
+    if local:
+        reasons.append("희망 지역 · " + region)
+    # 미입력은 미보유가 아니다. 대안 조건을 쪼개지 않고 원문 전체를 보여준다.
+    checks = [r for r in reqs if r.get("kind") == "required"
+              and any(skill_key(k) not in tags for k in r["keywords"])
+              and not (re.search(r"또는|혹은|\bor\b", r["evidence"], re.I)
+                       and any(skill_key(k) in tags for k in r["keywords"]))]
+    return dict(row, requirements=reqs, reasons=reasons, checks=checks,
+                check=checks[0]["evidence"] if checks else "",
+                matched=hits, matched_required=required, matched_preferred=preferred,
+                local=local, best=best, rank_value=score)
+
+
 def recommend(rows, profile, *, region="전국", employment="전체", priority="직무",
               keyword="", strict=False, top_k=7, role_score=None):
     tags = {skill_key(t) for t in profile["skills"] + profile["certificates"] if t.strip()}
+    text = keyword.strip().casefold()
+    major = profile.get("major") or ""
     ranking = []
     for row in rows:
-        if employment != "전체" and row["employment_type"] != employment:
+        eligible = _eligible(row, profile, region, strict, employment, text)
+        if eligible is None:
             continue
-        track = profile.get("career")
-        if track in ("신입", "경력") and row.get("career") in ("신입", "경력") and track != row["career"]:
-            continue
-        if track == "경력":
-            years = profile.get("experience_years")
-            lo, hi = row.get("experienced_min_years"), row.get("experienced_max_years")
-            if years is not None and ((lo is not None and years < lo) or (hi is not None and years > hi)):
-                continue
-        local = region != "전국" and (row["location"] or "").startswith(region)
-        if strict and region != "전국" and not local:
-            continue
-        reqs = [r for r in row["requirements"] if track not in ("신입", "경력")
-                or r.get("applies_to", "공통") in ("공통", track)]
-        if not reqs:
-            continue
-        text = keyword.strip().casefold()
-        matches = [r for r in reqs if text and text in r["evidence"].casefold()]
-        if text and not matches and text not in (row["company"]+" "+row["role"]).casefold():
-            continue
-        required, preferred, interest = skill_matches(reqs, tags)
-        major = profile.get("major") or ""
-        major_hits = [r for r in reqs if major and major_match(r, major)]
-        if major_hits:
-            major_hits.sort(key=lambda r: r.get("kind") != "required")
-            weight = 1 if major_hits[0]["kind"] == "required" else .5
-            interest = (interest * min(4, len(tags)) + weight) / (min(4, len(tags)) + 1)
-        hits = sorted(required + preferred)
-        weights = {"직무": (70,20,10), "보유 역량": (30,60,10), "근무지": (30,15,55)}[priority]
-        def evidence_score(req):
-            strength = skill_matches([req], tags)[2]
-            if req in major_hits:
-                strength += (1 if req["kind"] == "required" else .5) / (len(tags) + 1)
-            return weights[0] * req.get("similarity", 0) + weights[1] * strength
-        best = max(matches or reqs, key=evidence_score)
-        similarity = max(q.get("similarity", 0) for q in (matches or reqs))
+        reqs, evidence, local = eligible
         title_fit = role_score(row["role"]) if role_score else 0
-        if title_fit:
-            similarity = .65 * similarity + .35 * title_fit
-        score = weights[0]*similarity + weights[1]*interest + weights[2]*int(local)
-        reasons = []
-        if title_fit:
-            reasons.append("희망 직무 일치")
-        if major_hits:
-            reasons.append(("필수" if major_hits[0]["kind"] == "required" else "우대") + " 전공 언급 · " + major)
-        if local:
-            reasons.append("희망 지역 · " + region)
-        # 미입력은 미보유가 아니다. 대안 조건을 쪼개지 않고 원문 전체를 보여준다.
-        checks = [r for r in reqs if r.get("kind") == "required"
-                  and any(skill_key(k) not in tags for k in r["keywords"])
-                  and not (re.search(r"또는|혹은|\bor\b", r["evidence"], re.I)
-                           and any(skill_key(k) in tags for k in r["keywords"]))]
-        ranking.append(dict(row, requirements=reqs, reasons=reasons, checks=checks,
-                            check=checks[0]["evidence"] if checks else "",
-                            matched=hits, matched_required=required, matched_preferred=preferred,
-                            local=local, best=best, rank_value=score))
+        ranking.append(_score(row, reqs, evidence, local, tags, major, region, WEIGHTS[priority], title_fit))
     return sorted(ranking, key=lambda r: (-r["rank_value"],r["posting_job_id"]))[:top_k]
 
 
-def rank_jobs(rows, profile, filters, track, targets):
-    """직무명이 일치하는 공고와 관련 직무 후보를 구분한다."""
-    f = filters
-    role = f.get("role","전체")
-    region = f.get("region","전국")
-    prefs = dict(skills=[], certificates=[], career=track, experience_years=f.get("years"))
-    prefs.update(profile)
+def rank_jobs(rows, profile, filters, track, targets, *, allow_related):
+    """직무명이 일치하는 공고가 없을 때만 관련 요건으로 대안을 찾는다."""
+    role = filters.get("role", "전체")
     roles = role.split(" / ") if role and role != "전체" and not targets else []
+    prefer = filters.get("prefer")
+    prefs = dict(skills=[], certificates=[], career=track, experience_years=filters.get("years"))
+    prefs.update(profile)
+
     def title_fit(title):
         if any(role_key(r) == role_key(title) for r in roles):
             return 1
         return .8 if any(role_match(r, title, role_key) for r in roles) else 0
-    hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
-                     role_score=title_fit if roles else None,
-                     employment=f.get("employment","전체"),top_k=len(rows),
-                     priority=f.get("priority", "근무지" if f.get("prefer") else "직무"))
 
-    exact = [r for r in hits if title_fit(r["role"])] if roles else hits
-    return hits, roles, exact
+    hits = recommend(
+        rows, prefs, region=filters.get("region", "전국"), strict=not prefer,
+        employment=filters.get("employment", "전체"), top_k=len(rows),
+        priority=filters.get("priority", "근무지" if prefer else "직무"),
+        role_score=title_fit if roles else None,
+    )
+    if not roles:
+        return hits
+    exact = [r for r in hits if title_fit(r["role"])]
+    if exact or not allow_related:
+        return exact
+    return related_data_jobs(hits, "|".join(map(role_key, roles)))

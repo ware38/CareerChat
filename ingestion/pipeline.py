@@ -7,15 +7,46 @@ from pathlib import Path
 
 from openai import APIError
 
-from agent.parser import PostingParseError
+from agent.parser import PostingParseError, parse_posting
 from ingestion.crawl import checkpoint
-from ingestion.index_job import bundle
-from ingestion.parse_job import analyze
+from ingestion.jobkorea import to_posting
 from ingestion.core.structured import structured, verified_track
-from ingestion.publish_backend import active_issue, read
+from ingestion.publish_backend import active_issue, bundle, read
 from ingestion.core.sections import career_issue, sections, merge_duplicates, restore_preferred
 from rag.vectors import client, embed, evidence_texts, model_name
 from schemas.posting_extraction import Job
+
+
+def reconcile(data):
+    """요건 이름을 줄이면서 빠지기 쉬운 범위와 대안 조건을 원문대로 남긴다."""
+    job, = data["jobs"]
+    reqs = job["requirements"]
+    raw = data["raw_text"]
+    bounds = job.get("experienced_min_years"), job.get("experienced_max_years")
+    ranges = list(re.finditer(r"경력\s*[:：]?\s*(\d+)년\s*이상\s*[~～-]\s*(\d+)년\s*이하", raw))
+    if len(ranges) == 1 and job.get("career") in ("경력", "신입·경력"):
+        match = ranges[0]
+        years = tuple(map(int, match.groups()))
+        if (bounds == years and "[우대사항]" not in raw[:match.start()]
+                and not any(re.search(r"\d+\s*년", r["evidence"]) for r in reqs)):
+            reqs.append(dict(kind="required", applies_to="경력", name=f"경력 {years[0]}~{years[1]}년",
+                             evidence=match[0], keywords=[]))
+    for req in reqs:
+        evidence = req["evidence"]
+        if any(word in evidence for word in (" 등 ", " 또는 ", " 및 ")):
+            req["name"] = evidence
+    return data
+
+
+def analyze(draft, client):
+    def parse(raw):
+        return parse_posting(raw, client=client)
+
+    data = to_posting(draft, parse)
+    job = data["jobs"][0]
+    if job["source_position_id"] != data["selected_source_position_id"]:
+        raise ValueError("선택한 포지션 ID가 일치하지 않습니다.")
+    return reconcile(data)
 
 
 def compact(text):

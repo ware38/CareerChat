@@ -1,10 +1,8 @@
 """잡코리아 공개 공고 한 건 → 선택한 포지션의 B 파서 입력. DB 쓰기 없음."""
-import argparse
 from hashlib import sha256
 import json
 import re
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, urlencode
 from time import monotonic, sleep
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -67,10 +65,6 @@ class JobKorea:
     def fetch(self, url):
         number, selected = identify(url)
         return self._get(f"{ROOT}/Recruit/GI_Read/{number}" + (f"?positionId={selected}" if selected else ""))
-
-
-def fetch(url):
-    return JobKorea().fetch(url)
 
 
 def _stream(soup):
@@ -347,23 +341,3 @@ def to_posting(draft, parse_posting):
     data["company"] = data["company"] or result["company"]
     data["jobs"] = [{**job, **{k: v for k, v in pos.items() if v is not None}}]
     return data
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("url")
-    parser.add_argument("--html", type=Path)
-    parser.add_argument("--row", type=int)
-    args = parser.parse_args()
-    page = inspect_page(args.html.read_text(encoding="utf-8") if args.html else fetch(args.url), args.url)
-    print(page["company"], page["title"], "확인된 ID", len(page["positions"]), "/", page["count"])
-    for pid, item in page["positions"].items():
-        print(pid, item["positionTitle"])
-    for n, info in enumerate(page["rows"], 1):
-        print(n, info[0], info[-1])
-    if page["selected"] or args.row is not None:
-        draft = prepare(page, args.row)
-        dest = Path("data/raw") / (page["number"] + "_" + page["selected"] + ".json")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
-        print("파서 입력 저장", dest)

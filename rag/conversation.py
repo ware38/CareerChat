@@ -11,7 +11,7 @@ from rag.chat.answers import evidence_answer, fallback_answer, reference_reply, 
 from rag.chat.intent import explicit, offline_plan, reference_role, role_key
 from rag.models import client, setting
 from rag.profile import describe, snapshot, update
-from rag.recommend import candidates, presets, rank_jobs, related_data_jobs
+from rag.recommend import candidates, presets, rank_jobs
 from rag.skill_evidence import search_skill_evidence
 from rag.vectors import embed, model_name
 
@@ -198,18 +198,8 @@ class Conversation:
             rows = candidates(track,self.source)
         role = f.get("role","전체")
 
-        hits, roles, exact = rank_jobs(rows, self.profile, f, track, targets)
-        if roles:
-            if not exact and not detail and not self.exact_role:
-                alternatives = related_data_jobs(hits, "|".join(map(role_key, roles)))
-                if alternatives:
-                    self.previous = [r["posting_job_id"] for r in alternatives]
-                    self.selected = []
-                    return alternatives, False, (
-                        f"현재 조건에 맞는 **{role}** 공고는 없어요. "
-                        "다른 직무 중 관련 기술이 필수 또는 우대 요건에 나온 공고를 골랐어요. "
-                        "번호를 고르면 해당 공고의 지원 조건을 확인해 드릴게요.")
-            hits = exact
+        hits = rank_jobs(rows, self.profile, f, track, targets,
+                         allow_related=not detail and not self.exact_role)
         if targets:
             by_id = {r["posting_job_id"]:r for r in hits}
             if not all(n in by_id for n in targets):
@@ -224,4 +214,9 @@ class Conversation:
         if not targets or not detail:
             self.previous = ids
         self.selected = ids if detail and len(ids)==1 else []
-        return hits,detail,None
+        if hits[0].get("related"):
+            return hits, False, (
+                f"현재 조건에 맞는 **{role}** 공고는 없어요. "
+                "다른 직무 중 관련 기술이 필수 또는 우대 요건에 나온 공고를 골랐어요. "
+                "번호를 고르면 해당 공고의 지원 조건을 확인해 드릴게요.")
+        return hits, detail, None

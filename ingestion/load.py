@@ -1,8 +1,6 @@
 """공고 메타데이터와 B의 추출 결과를 결합한 JSON 한 건을 트랜잭션으로 적재한다."""
-import argparse
 from contextlib import nullcontext
 import json
-from pathlib import Path
 from database.connection import connect, run
 
 TRACKS = {"신입": (True, False), "경력": (False, True), "신입·경력": (True, True),
@@ -118,9 +116,3 @@ def save_posting(data, *, vectors=None, model=None, connection=None):
                     sid = insert(db, "skills", dict(category=category, name=tag), "skill_id", ("category", "name"))
                     run(db, "INSERT INTO requirement_skills VALUES (%s,%s) ON CONFLICT DO NOTHING", (rid, sid))
         return ids
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("file", type=Path)
-    print(save_posting(json.loads(parser.parse_args().file.read_text(encoding="utf-8-sig"))))

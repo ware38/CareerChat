@@ -36,4 +36,6 @@ A등급 저장이 성공한 뒤 B등급을 갱신한다. 마지막 명령은 로
 
 - `crawl.py`에서 잡코리아 공고를 수집하고 `core/`에서 구역·경력·문장 경계를 판별한다.
 - `remaining.py`에서 중복과 마감 공고를 제외한다. `pipeline.py`는 원문과 추출 결과를 검증한다.
-- `index_job.py`와 `publish_backend.py`가 A등급, `grades.py`가 B등급 임베딩과 저장을 담당한다.
+- `publish_backend.py`가 A등급, `grades.py`가 B등급 임베딩과 저장을 담당한다.
+
+기존 단건 명령은 일괄 처리 흐름에 통합했다. `jobkorea`와 `batch` 대신 `python -m ingestion.crawl --urls urls.txt --limit 1 --out data/raw/single01`을 사용한다. 파일에 공고 URL을 한 줄씩 넣는다. `parse_job`, `index_job`, `load` 대신 위 2~3단계를 따른다. 2단계는 전체 큐를 대상으로 하므로 한 건만 수집해도 다른 미처리 공고가 포함될 수 있다.
