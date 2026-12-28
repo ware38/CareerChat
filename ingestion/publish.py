@@ -1,64 +1,26 @@
 """검수 목록과 임베딩 캐시를 대조하고 --save 시 한 번에 저장한다."""
 import argparse
-import hashlib
-import json
 import math
 import sqlite3
-from datetime import date, datetime
 from pathlib import Path
 
 import psycopg
 
 from database.connection import connect, init_demo, run
-from ingestion.jobkorea import KST
-from ingestion.load import save_posting
+from database.load import save_posting, save_references
+from ingestion.core.common import active_issue, checkpoint, read
 from rag.jobs import _rows
-from rag.vectors import client, embed, evidence_texts, model_name, prepare_vectors
+from rag.skill_evidence import FOLDER, documents
+from rag.vectors import bundle, client, embed_batches, model_name
 
 
-def bundle(data, query, model, cache, *, precomputed=None):
-    digest = hashlib.sha256(json.dumps([data, query, model], sort_keys=True).encode()).hexdigest()
-    if cache.is_file():
-        obj = json.loads(cache.read_text(encoding="utf-8"))
-        if obj["digest"] != digest:
-            raise ValueError("입력, 질문 또는 모델이 변경됐습니다. 새 파일명으로 실행하세요.")
-    else:
-        if precomputed is None:
-            with client() as api:
-                vectors = prepare_vectors(data, api, model)
-                q = embed([query], model, api)[0]
-        else:
-            vectors = {ev: precomputed[t] for ev, t in evidence_texts(data).items()}
-            q = precomputed[query]
-        obj = dict(digest=digest, vectors=vectors, query_vector=q)
-        with cache.open("x", encoding="utf-8") as f:
-            json.dump(obj, f, allow_nan=False)
-    for v in [*obj["vectors"].values(), obj["query_vector"]]:
-        if len(v) != 1536 or not any(v) or not all(map(math.isfinite, v)):
-            raise ValueError("잘못된 캐시 벡터")
-    return obj["vectors"], obj["query_vector"]
-
-
-def active_issue(data):
-    today = datetime.now(KST).date()
-    if data.get("is_closed") is True or (data.get("deadline") and date.fromisoformat(data["deadline"]) < today):
-        return "closed"
-    if data.get("application_start") and date.fromisoformat(data["application_start"]) > today:
-        return "future"
-    if data.get("is_closed") is not False:
-        return "unknown"
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def batch(model, collection="backend"):
+def batch(model, collection):
     if not collection.isidentifier():
         raise ValueError("잘못된 검수 목록 이름")
     manifest = read(Path("data/private") / f"{collection}_review.json")
-    folder = "p03" if collection == "backend" else collection
-    query_text = manifest.get("query", "백엔드 개발 Kubernetes")
+    if not all(k in manifest for k in ("positions", "query", "count", "vectors")):
+        raise ValueError(f"{collection} 검수 목록에 포지션, 검증 검색어 또는 집계 정보가 없습니다.")
+    query_text = manifest["query"]
     items = {}
     for entry in manifest["positions"]:
         name = entry["file"]
@@ -69,7 +31,7 @@ def batch(model, collection="backend"):
         key = data["source_site"], data["source_posting_id"], job["source_position_id"]
         if key in items or key[2] != data["selected_source_position_id"]:
             raise ValueError("포지션 ID 확인 필요")
-        cache = Path("data/private") / folder / name
+        cache = Path("data/private") / collection / name
         if not cache.is_file():
             raise ValueError(f"임베딩 캐시 누락 {name}")
         vectors, query = bundle(data, query_text, model, cache)
@@ -77,7 +39,7 @@ def batch(model, collection="backend"):
             raise ValueError("근거와 벡터 불일치")
         items[key] = data, vectors, query
     counts = (len(items), sum(len(v) for _, v, _ in items.values()))
-    expected = (9, 126) if collection == "backend" else (manifest["count"], manifest["vectors"])
+    expected = manifest["count"], manifest["vectors"]
     if not items or counts != expected:
         raise ValueError("검수 규모 불일치")
     return items
@@ -132,15 +94,29 @@ def batches(model, names, *, active_only=False):
     return items
 
 
+def publish_references(rows, *, embed, save):
+    """B등급은 검수된 A등급과 섞이지 않도록 별도 캐시와 테이블을 사용한다."""
+    model = model_name()
+    if embed:
+        missing = {k: t for k, t in documents(rows, model) if not (FOLDER / (k + ".json")).is_file()}
+        if missing:
+            with client() as api:
+                for key, vector in embed_batches(missing, model, api, size=64):
+                    checkpoint(FOLDER / (key + ".json"), vector)
+            print("신규 임베딩", len(missing))
+    if save:
+        save_references(rows, model)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--active-only", action="store_true",
                         help="마감·접수 전·상태 미확인 공고를 제외하고 검증 및 저장")
-    parser.add_argument("--collection", action="append", help="여러 배치를 함께 검증할 때 반복 지정")
+    parser.add_argument("--collection", action="append", required=True, help="여러 배치를 함께 검증할 때 반복 지정")
     args = parser.parse_args()
     model = model_name()
-    names = list(dict.fromkeys(args.collection or ["backend"]))
+    names = list(dict.fromkeys(args.collection))
     items = batches(model, names, active_only=args.active_only)
     if args.save:
         if any(active_issue(data) for data, _, _ in items.values()):

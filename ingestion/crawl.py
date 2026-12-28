@@ -15,9 +15,9 @@ from urllib.parse import urlencode, urljoin
 from bs4 import BeautifulSoup
 
 from ingestion.core import collection
-from ingestion.core.collection import checkpoint, read
+from ingestion.core.common import KST, checkpoint, read
 from ingestion.core.supplement import Supplement
-from ingestion.jobkorea import JobKorea, KST, ROOT, identify, inspect_page, prepare
+from ingestion.jobkorea import JobKorea, ROOT, identify, inspect_page, prepare
 
 
 def links(html):
@@ -55,42 +55,17 @@ def exclude_previous(items, folders):
     # 미처리·통신 실패 공고는 다른 배치에서 다시 시도할 수 있다.
     seen = set()
     for folder in folders:
-        previous = json.loads((folder / "queue.json").read_text(encoding="utf-8-sig"))
+        previous = read(folder / "queue.json")
         seen.update(item["number"] for item in previous if item["status"] in ("done", "review"))
     return [item for item in items if item["number"] not in seen]
 
 
-def combined(page, catalog):
-    positions = dict(page["positions"])
-    if not catalog:
-        return positions
-    if (catalog.get("source_site") != "jobkorea" or catalog.get("source_posting_id") != page["number"]
-            or not page.get("company") or catalog.get("company") != page["company"]):
-        raise ValueError("다른 기업 또는 공고의 보조 목록입니다.")
-    codes = {"정규직": "PERMANENT", "계약직": "CONTRACT", "인턴": "INTERN"}
-    for job in catalog["jobs"]:
-        pid, name = job["source_position_id"], job["position_title"]
-        if identify(job["source_url"]) != (page["number"], pid):
-            raise ValueError("보조 목록 URL과 ID 불일치")
-        if pid in positions:
-            if positions[pid]["positionTitle"] != name:
-                raise ValueError("기존 포지션 이름 변경 감지")
-            continue
-        if page["titles"].count(name) != 1 or any(p["positionTitle"] == name for p in positions.values()):
-            raise ValueError("보조 목록의 직무명을 공고에서 고유하게 확인할 수 없습니다.")
-        positions[pid] = dict(positionTitle=name, overview={"employmentTypes": [codes.get(job.get("employment_type"))]})
-    if len(positions) > page["count"]:
-        raise ValueError("공고의 포지션 수보다 ID가 많습니다.")
-    return positions
-
-
-def collect(page, folder, catalog=None):
-    positions = combined(page, catalog)
-    page = dict(page, positions=positions)
+def collect(page, folder):
+    positions = page["positions"]
     folder.mkdir(parents=True, exist_ok=True)
     result = []
     for pid, pos in positions.items():
-        source = "jobHubId" if page.get("legacy") else "html" if "positionId" in pos else "catalog"
+        source = "jobHubId" if page.get("legacy") else "html"
         if pos.get("section"):
             source = "jobHubId+role"
         record = dict(id=pid, title=pos["positionTitle"], source=source)
@@ -105,7 +80,7 @@ def collect(page, folder, catalog=None):
             continue
         path = folder / f"{page['number']}_{pid}.json"
         if path.exists():
-            same = json.loads(path.read_text(encoding="utf-8-sig")) == draft
+            same = read(path) == draft
             record["status"] = "unchanged" if same else "changed-review"
         else:
             with path.open("x", encoding="utf-8") as f:
@@ -311,7 +286,7 @@ def main():
     client=JobKorea()
     try:
         if args.resume or args.retry:
-            items=json.loads(path.read_text(encoding="utf8"))
+            items=read(path)
             if any(not isinstance(i["number"],str) or not i["number"].isascii()
                    or not i["number"].isdigit() for i in items):
                 raise ValueError("공고 번호 오류")

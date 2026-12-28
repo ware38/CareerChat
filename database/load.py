@@ -116,3 +116,43 @@ def save_posting(data, *, vectors=None, model=None, connection=None):
                     sid = insert(db, "skills", dict(category=category, name=tag), "skill_id", ("category", "name"))
                     run(db, "INSERT INTO requirement_skills VALUES (%s,%s) ON CONFLICT DO NOTHING", (rid, sid))
         return ids
+
+
+def save_references(rows, model):
+    """한 트랜잭션에서 B등급 최신 목록을 교체하고 건수를 확인한다."""
+    from psycopg.types.json import Jsonb
+    from rag.skill_evidence import cached
+
+    if not rows or any(r["grade"] != "B" or not r["excerpts"] for r in rows):
+        raise ValueError("B등급 근거가 필요합니다.")
+    records = [(r["source_site"], r["source_posting_id"], r["source_position_id"],
+                r["deadline"], Jsonb(r), model, str(v)) for r, v in cached(rows, model)]
+    with connect() as db:
+        db.execute("CREATE SCHEMA IF NOT EXISTS career_reference")
+        db.execute("GRANT USAGE ON SCHEMA career_reference TO career_b, career_c")
+        db.execute("""CREATE TABLE IF NOT EXISTS career_reference.skills (
+            site text, posting text, position_key text, deadline date,
+            payload jsonb NOT NULL, model text NOT NULL, embedding vector(1536) NOT NULL,
+            current_batch boolean NOT NULL DEFAULT true,
+            PRIMARY KEY(site, posting, position_key))""")
+        db.execute("ALTER TABLE career_reference.skills ENABLE ROW LEVEL SECURITY")
+        db.execute("GRANT SELECT ON career_reference.skills TO career_b, career_c")
+        db.execute("DROP POLICY IF EXISTS team_read ON career_reference.skills")
+        db.execute("""CREATE POLICY team_read ON career_reference.skills FOR SELECT
+                      TO career_b, career_c USING (current_batch)""")
+        previous = db.execute("SELECT count(*) AS n FROM career_reference.skills WHERE current_batch").fetchone()["n"]
+        if previous and len(records) < previous * 0.8:
+            raise ValueError("이전 B등급보다 20% 이상 감소했습니다. 원본 큐 누락을 확인하세요.")
+        db.execute("UPDATE career_reference.skills SET current_batch=false WHERE current_batch")
+        with db.cursor() as cur:
+            cur.executemany("""INSERT INTO career_reference.skills
+                (site,posting,position_key,deadline,payload,model,embedding)
+                VALUES (%s,%s,%s,%s,%s,%s,%s::vector)
+                ON CONFLICT (site,posting,position_key) DO UPDATE SET
+                deadline=excluded.deadline, payload=excluded.payload, model=excluded.model,
+                embedding=excluded.embedding, current_batch=true""", records)
+        count = db.execute("""SELECT count(*) AS n FROM career_reference.skills
+                            WHERE current_batch AND model=%s""", (model,)).fetchone()["n"]
+        if count != len(rows):
+            raise ValueError("B등급 저장 수 불일치")
+    print("B등급 저장 및 재조회 완료", count)

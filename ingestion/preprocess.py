@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 
 from ingestion.jobkorea import _location
-from ingestion.pipeline import active_issue, audit, batch_rules, checkpoint, read, structured
+from ingestion.core.common import active_issue, checkpoint, read
+from ingestion.core.structured import structured
+from ingestion.pipeline import audit, batch_rules
 
 
 CONTACT = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?<!\d)0(?:1[016789]|2|[3-6]\d)[- .]?\d{3,4}[- .]?\d{4}(?!\d)")

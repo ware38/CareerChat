@@ -8,7 +8,7 @@ from pathlib import Path
 import json
 
 from database.connection import connect
-from rag.vectors import query_vector
+from rag.vectors import query_vector, validate_vector
 
 FOLDER = Path("data/private/skill_index")
 
@@ -27,9 +27,7 @@ def documents(rows, model):
 def cached(rows, model, folder=FOLDER):
     for row, (key, _) in zip(rows, documents(rows, model), strict=True):
         vector = read(folder / (key + ".json"))
-        if len(vector) != 1536 or not any(vector) or not all(map(math.isfinite, vector)):
-            raise ValueError("임베딩 캐시 손상 " + key)
-        yield row, vector
+        yield row, validate_vector(vector)
 
 
 def search_skill_evidence(query, limit=5, *, local=False):

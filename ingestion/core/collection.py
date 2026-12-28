@@ -1,5 +1,4 @@
 """공통 수집 큐, 모드별 검색어와 진행 상태 관리."""
-import json
 import os
 import re
 import time
@@ -12,17 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 
+from ingestion.core.common import active_issue, checkpoint, read
 from ingestion.jobkorea import JobKorea
-
-
-def checkpoint(path, items):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf8")
-    temp.replace(path)
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def counts(items):
@@ -201,7 +191,6 @@ def search_tasks(folder, searches, pages, entry):
 
 
 def add_positions(keys, folder, items):
-    from ingestion.publish_backend import active_issue
     for row in items:
         if row["status"] != "done":
             continue
@@ -214,7 +203,6 @@ def add_positions(keys, folder, items):
 
 
 def inventory(root):
-    from ingestion.publish_backend import active_issue
     keys = set()
     for path in (root / "processed").glob("*.reviewed.json"):
         data = read(path)

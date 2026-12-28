@@ -1,4 +1,6 @@
 """1536차원 임베딩 생성. 서로 다른 모델의 벡터는 섞지 않는다."""
+import hashlib
+import json
 import math
 
 from rag.models import client, setting
@@ -8,6 +10,12 @@ def model_name():
     return setting("EMBEDDING_MODEL", "text-embedding-3-small")
 
 
+def validate_vector(vector):
+    if len(vector) != 1536 or not any(vector) or not all(map(math.isfinite, vector)):
+        raise ValueError("임베딩 값 또는 차원 오류")
+    return vector
+
+
 def embed(texts, model, api):
     if not texts or any(not text.strip() for text in texts):
         raise ValueError("임베딩할 문장이 없습니다.")
@@ -15,10 +23,16 @@ def embed(texts, model, api):
     items = sorted(result.data, key=lambda item: item.index)
     if [item.index for item in items] != list(range(len(texts))):
         raise ValueError("임베딩 응답 개수 또는 순서 오류")
-    vectors = [item.embedding for item in items]
-    if any(len(v) != 1536 or not any(v) or not all(map(math.isfinite, v)) for v in vectors):
-        raise ValueError("임베딩 값 또는 차원 오류")
-    return vectors
+    return [validate_vector(item.embedding) for item in items]
+
+
+def embed_batches(texts, model, api, size=96):
+    """키별 텍스트를 묶어서 요청하고 결과를 키와 함께 순서대로 반환한다."""
+    keys = list(texts)
+    for i in range(0, len(keys), size):
+        batch = keys[i:i + size]
+        vectors = embed([texts[k] for k in batch], model, api)
+        yield from zip(batch, vectors, strict=True)
 
 
 def evidence_texts(data):
@@ -34,12 +48,50 @@ def evidence_texts(data):
     return {e: "\n".join(sorted(labels) + [e]) for e, labels in grouped.items()}
 
 
-def prepare_vectors(data, api, model):
-    texts = evidence_texts(data)
-    return dict(zip(texts, embed(list(texts.values()), model, api), strict=True))
-
-
 def query_vector(query):
     model = model_name()
     with client() as api:
         return model, embed([query], model, api)[0]
+
+
+def bundle(data, query, model, cache, *, precomputed=None):
+    digest = hashlib.sha256(json.dumps([data, query, model], sort_keys=True).encode()).hexdigest()
+    if cache.is_file():
+        obj = json.loads(cache.read_text(encoding="utf-8"))
+        if obj["digest"] != digest:
+            raise ValueError("입력, 질문 또는 모델이 변경됐습니다. 새 파일명으로 실행하세요.")
+    else:
+        texts = evidence_texts(data)
+        if precomputed is None:
+            with client() as api:
+                inputs = [*texts.values(), query]
+                precomputed = dict(embed_batches({t: t for t in inputs}, model, api))
+        vectors = {ev: precomputed[t] for ev, t in texts.items()}
+        q = precomputed[query]
+        obj = dict(digest=digest, vectors=vectors, query_vector=q)
+        with cache.open("x", encoding="utf-8") as f:
+            json.dump(obj, f, allow_nan=False)
+    for v in [*obj["vectors"].values(), obj["query_vector"]]:
+        validate_vector(v)
+    return obj["vectors"], obj["query_vector"]
+
+
+def cache_positions(pending, query, model):
+    """신규 포지션 10건씩 처리하고 검증 검색어 벡터는 재사용한다."""
+    missing = [(path, data) for path, data in pending if not path.exists()]
+    if not missing:
+        return
+    with client() as api:
+        check = None
+        for start in range(0, len(missing), 10):
+            group = missing[start:start + 10]
+            inputs = {t: t for _, data in group for t in evidence_texts(data).values()}
+            if check is None:
+                inputs[query] = query
+            vectors = dict(embed_batches(inputs, model, api))
+            if check is None:
+                check = vectors[query]
+            vectors[query] = check
+            for path, data in group:
+                bundle(data, query, model, path, precomputed=vectors)
+            print("임베딩 캐시", start + len(group), "/", len(missing), flush=True)

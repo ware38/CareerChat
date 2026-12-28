@@ -2,7 +2,7 @@
 from hashlib import sha256
 import json
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from urllib.parse import parse_qs, urlsplit, urlencode
 from time import monotonic, sleep
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -10,9 +10,10 @@ from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
 
+from ingestion.core.common import KST
+
 ROOT = "https://www.jobkorea.co.kr"
 AGENT = "CareerChat/1.0"
-KST = timezone(timedelta(hours=9))
 
 
 def identify(url):

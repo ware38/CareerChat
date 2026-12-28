@@ -21,16 +21,16 @@ python -m ingestion.crawl --mode entry --target 500
 | `all` | 검수본과 수집 큐를 합친 접수 중 고유 포지션 수 | `data/raw/night01` |
 | `entry` | 신입 지원 가능 표시가 있는 공고에서 새로 확보한 접수 중 포지션 수 | `data/raw/entry03` |
 
-두 모드의 수량은 합산하지 않는다. 목표를 이미 달성했다면 더 큰 값을 지정해야 추가 수집한다. 기존 큐와 검색 이력을 자동으로 이어받으며 신입 모드는 페이지 기록도 유지한다. 이전의 `night`, `entry` 독립 실행 명령은 위 모드로 대체했다.
+두 모드의 수량은 합산하지 않는다. 목표를 이미 달성했다면 더 큰 값을 지정해야 추가 수집한다. 기존 큐와 검색 이력을 자동으로 이어받으며 신입 모드는 페이지 기록도 유지한다.
 
 특정 검색어는 `python -m ingestion.crawl --keyword "백엔드" --limit 10 --out data/raw/backend02`처럼 새 폴더를 지정한다. 해당 폴더의 미처리 공고는 `python -m ingestion.crawl --resume --out data/raw/backend02`로 재개한다.
 
 ## 2. 검수 및 임베딩
 
 ```powershell
-python -m ingestion.remaining --collection next01_rules --recover-fields
-python -m ingestion.remaining --collection next01_rules --recover-fields --limit 10 --run
-python -m ingestion.publish_backend --collection next01_rules --active-only
+python -m ingestion.preprocess --collection next01_rules --recover-fields
+python -m ingestion.preprocess --collection next01_rules --recover-fields --limit 10 --run
+python -m ingestion.publish --collection next01_rules --active-only
 ```
 
 첫 명령은 전체 원본 큐에서 기존 검수본과 마감분을 제외하고 후보를 만든다. 실행 전에 `data/private/next01_rules_input`에서 지원 전형, 필수·우대 구분, 기업명, 근무지와 원문을 대조한다. 새 수집분에는 새 배치명을 사용한다. 같은 이름은 이전 목록을 재사용한다.
@@ -40,16 +40,27 @@ python -m ingestion.publish_backend --collection next01_rules --active-only
 ## 3. 공용 DB 반영
 
 ```powershell
-python -m ingestion.publish_backend --collection next01_rules --active-only --save
+python -m ingestion.publish --collection next01_rules --active-only --save
+python -m ingestion.grades
 python -m ingestion.grades --embed --save
 ```
 
-A등급 저장이 성공한 뒤 B등급을 갱신한다. 마지막 명령은 로컬 원본 전체를 기준으로 B등급의 활성 목록을 교체하므로 원본과 검수본을 모두 가진 PC에서 실행한다. 기존 임베딩 캐시는 재사용한다. 공유 DB를 초기화하거나 스키마 SQL을 재실행하지 않는다.
+A등급 저장이 성공한 뒤 `ingestion.grades`로 등급별 수량을 확인한다. 마지막 명령은 로컬 원본 전체를 기준으로 B등급의 활성 목록을 교체하므로 원본과 검수본을 모두 가진 PC에서 실행한다. 기존 임베딩 캐시는 재사용한다. 공유 DB를 초기화하거나 스키마 SQL을 재실행하지 않는다.
+
+## 특정 폴더만 검수할 때
+
+전체 큐를 처리하는 2단계 대신 아래 방법을 선택할 수 있다. URL 목록으로 수집하려면 공고 주소를 한 줄씩 담은 파일을 준비한다.
+
+```powershell
+python -m ingestion.crawl --urls urls.txt --limit 1 --out data/raw/single01
+python -m ingestion.pipeline data/raw/single01 --collection extra01
+python -m ingestion.pipeline data/raw/single01 --collection extra01 --limit 5 --run
+```
+
+기본 검수는 사전 점검이다. `--run`을 붙이면 LLM 파싱과 임베딩 비용이 발생한다. 규칙 기반으로 처리하려면 두 검수 명령 모두 `--structured-only`를 추가하고 배치명을 `extra01_rules`로 바꾼다. 검수 후에는 선택한 배치명을 `ingestion.publish --collection`에 지정해 임시 DB 검증 후 저장한다.
 
 ## 코드 위치
 
-- `crawl.py`에서 잡코리아 공고를 수집하고 `core/`에서 구역·경력·문장 경계를 판별한다.
-- `remaining.py`에서 중복과 마감 공고를 제외한다. `pipeline.py`는 원문과 추출 결과를 검증한다.
-- `publish_backend.py`가 A등급, `grades.py`가 B등급 임베딩과 저장을 담당한다.
-
-기존 단건 명령은 일괄 처리 흐름에 통합했다. `jobkorea`와 `batch` 대신 `python -m ingestion.crawl --urls urls.txt --limit 1 --out data/raw/single01`을 사용한다. 파일에 공고 URL을 한 줄씩 넣는다. `parse_job`, `index_job`, `load` 대신 위 2~3단계를 따른다. 2단계는 전체 큐를 대상으로 하므로 한 건만 수집해도 다른 미처리 공고가 포함될 수 있다.
+- `crawl.py`와 `jobkorea.py`가 공고를 수집하고 `preprocess.py`가 중복과 마감 공고를 제외한다.
+- `pipeline.py`가 원문과 추출 결과를 검증하고 `grades.py`가 활용 등급을 분류한다.
+- `publish.py`가 적재를 관리한다. 벡터 생성과 캐시 처리는 `rag/vectors.py`, DB 저장은 `database/load.py`가 담당한다.

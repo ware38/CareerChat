@@ -1,6 +1,5 @@
 """검수 가능한 큐만 처리한다. 기본은 무료 사전 점검, --run은 API 호출."""
 import argparse
-import json
 import re
 from collections import Counter
 from pathlib import Path
@@ -8,12 +7,11 @@ from pathlib import Path
 from openai import APIError
 
 from agent.parser import PostingParseError, parse_posting
-from ingestion.crawl import checkpoint
+from ingestion.core.common import active_issue, checkpoint, read
 from ingestion.jobkorea import to_posting
 from ingestion.core.structured import structured, verified_track
-from ingestion.publish_backend import active_issue, bundle, read
 from ingestion.core.sections import career_issue, sections, merge_duplicates, restore_preferred
-from rag.vectors import client, embed, evidence_texts, model_name
+from rag.vectors import bundle, cache_positions, client, model_name
 from schemas.posting_extraction import Job
 
 
@@ -143,33 +141,14 @@ def batch_rules(folder, collection, limit):
         pending.append((target, data))
         if len(pending) >= limit:
             break
-    if pending:
-        with client() as api:
-            query_vector = None
-            for start in range(0, len(pending), 10):
-                group = [(path, d) for path, d in pending[start:start+10] if not path.exists()]
-                if not group:
-                    continue
-                texts = list(dict.fromkeys(t for _, d in group for t in evidence_texts(d).values()))
-                vectors = {}
-                if query_vector is None:
-                    texts.append(QUERY)
-                for i in range(0, len(texts), 96):
-                    chunk = texts[i:i+96]
-                    vectors.update(zip(chunk, embed(chunk, model, api), strict=True))
-                if query_vector is None:
-                    query_vector = vectors[QUERY]
-                vectors[QUERY] = query_vector
-                for path, data in group:
-                    bundle(data, QUERY, model, path, precomputed=vectors)
-                print(collection, "임베딩 캐시", start+len(group), "/", len(pending), flush=True)
+    cache_positions(pending, QUERY, model)
     return pipeline(folder, collection, limit, True, structured_only=True)
 
 
 def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False):
     if structured_only != collection.endswith("_rules"):
         raise ValueError("--structured-only 전용 배치명은 _rules 로 끝나야 합니다.")
-    if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", collection) or collection in {"backend","entry","demo","p03"}:
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", collection):
         raise ValueError("새 영문 소문자 배치명을 지정하세요.")
     cache = Path("data/private") / collection
     processed = Path("data/processed")
@@ -179,10 +158,13 @@ def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False)
     processed.mkdir(parents=True, exist_ok=True)
     origin = cache / "origin.json"
     source = str(folder.resolve())
+    if not origin.exists() and (manifest.exists() or any(p.name != "preview.json" for p in cache.iterdir())):
+        raise ValueError("기존 데이터가 있는 폴더입니다. 새 배치명을 지정하세요.")
     if origin.exists() and read(origin) != source:
         raise ValueError("다른 수집 폴더에 사용한 배치명입니다.")
-    if run:
+    if not origin.exists():
         checkpoint(origin, source)
+    if run:
         # 중단 시 이전 실행의 검수 목록으로 잘못 적재하지 않도록 한다.
         if not structured_only:
             checkpoint(manifest, dict(positions=[], count=0, vectors=0))
