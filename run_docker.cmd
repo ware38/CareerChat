@@ -9,7 +9,7 @@ if errorlevel 1 (
 docker compose config --quiet || goto failed
 docker compose up -d --build --wait || goto failed
 docker compose ps
-docker compose port chatbot 8501
+for /f "delims=" %%A in ('docker compose port chatbot 8501') do echo Open http://%%A
 pause
 exit /b 0
 

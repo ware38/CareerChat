@@ -1,13 +1,13 @@
 # CareerChat v3 · 팀 공통 함수 명세
 
-Python 3.10 이상에서 동기 함수와 JSON 호환 dict를 사용한다. 표의 경로는 각 담당자가 구현할 위치다. 함수명과 인자 순서를 유지한다. 화면에서는 사용자 프로필을 세션에 두고 포지션 선택 시 내부 정수 키인 posting_job_id를 전달한다. 공고 번호나 사이트의 positionId와 구분한다.
+Python 3.12에서 동기 함수와 JSON 호환 dict를 사용한다. 표의 경로는 각 담당자가 구현할 위치다. 함수명과 인자 순서를 유지한다. 화면에서는 사용자 프로필을 세션에 두고 포지션 선택 시 내부 정수 키인 posting_job_id를 전달한다. 공고 번호나 사이트의 positionId와 구분한다.
 
 ## 1. 구현 담당과 호출 순서
 
 | 담당 · 모듈 | 함수 | 호출자 | 반환 |
 |---|---|---|---|
 | B · agent/parser.py | `parse_posting(raw_text, client=None)` | A 수집기 | company, jobs. 실제 파서 추출 실패 시 PostingParseError |
-| A · rag/jobs.py | `search_jobs(query, filters=None, top_k=5, *, profile=None)` | 화면 또는 B | 추천순 Source 목록. 결과 없으면 [] |
+| A · rag/jobs.py | `search_jobs(query, filters=None, top_k=5, *, profile=None, semantic=False)` | 화면 또는 B | 추천순 Source 목록. 결과 없으면 [] |
 | A · rag/jobs.py | `get_job_detail(posting_job_id)` | B 또는 상세 화면 | 포지션 한 건과 requirements 전체. 미존재 시 None |
 | A · rag/jobs.py | `get_skill_stats(skill, filters=None)` | B | skill, matched, total, rate |
 | B · agent/analysis.py | `analyze_skills(posting_job_id, profile)` | 화면 또는 B의 chat | 포지션 한 건에 대한 Reply |
@@ -18,22 +18,24 @@ A가 DB 조회와 통계 계산을 구현하고 B가 집계 기준과 해석을 
 
 ## 2. 첫 연동
 
-동봉한 contracts.py와 같은 폴더에서 아래 호출을 시험한다. 실제 연동 때는 표의 모듈에서 같은 이름으로 가져온다.
+아래 코드는 A·B·C 모듈을 합친 뒤 사용하는 예시다. 사용자 프로필은 3절의 형식을 따른다.
 
 ```python
-from contracts import PROFILE, search_jobs, analyze_skills, build_roadmap
+from agent.analysis import analyze_skills
+from agent.roadmap import build_roadmap
 
-hits = search_jobs("데이터 분석", {"career": "신입"}, profile=PROFILE)
-if hits:
-    # 실제 화면에서는 사용자가 선택한 행의 ID를 쓴다.
-    analysis = analyze_skills(hits[0]["posting_job_id"], PROFILE)
-    if analysis["status"] == "ok":
-        plan = build_roadmap(analysis, PROFILE)
-        print(plan["steps"])
+
+def prepare_for_job(profile, selected_id):
+    analysis = analyze_skills(selected_id, profile)
+    if analysis["status"] != "ok":
+        return analysis
+    return build_roadmap(analysis, profile)
 ```
 
+`rag.jobs.search_jobs("데이터 분석", {"career": "신입"}, profile=profile)`로 받은 목록에서 사용자가 선택한 항목의 `posting_job_id`를 `selected_id`로 전달한다.
+
 - 수집 시 A가 원문을 B의 parse_posting에 전달한다. 반환된 company와 jobs에 A가 raw_text, 기업 분류, 출처, 접수 기간, 마감 상태와 포지션별 외부 ID를 결합한다. 같은 직무라도 근무지와 고용형태를 대조하고 연결이 불명확하면 적재를 보류한다.
-- 추천 화면은 search_jobs, 분석 화면은 analyze_skills를 직접 호출한다. C는 분석 결과 전체를 그대로 받는다. 선택한 ID나 프로필이 달라지면 분석을 다시 한다.
+- 공통 채팅에서 추천은 search_jobs, 분석은 analyze_skills를 호출한다. C는 분석 결과 전체를 그대로 받는다. 선택한 ID나 프로필이 달라지면 분석을 다시 한다.
 - 채팅에서는 B가 질문에 맞춰 검색·상세·통계 함수를 호출한다. 로드맵 요청은 분석 후 C에 전달하고 chat의 answer에 요약한다. 별도 로드맵 화면은 구조화된 steps와 certificates를 받는다.
 
 ## 3. 입력과 추천 기준
@@ -74,8 +76,6 @@ B는 상세 요건 중 공통 및 해당 전형만 비교한다. 명시적 미�
 
 잘못된 검색 인자는 ValueError로 처리한다. 화면과 chat에서 예외를 처리해 사용자에게 짧게 안내한다. DB나 모델 장애를 검색 결과 없음으로 표시하지 않는다. C는 분석이 no_data 또는 error이면 같은 상태와 빈 배열을 반환한다.
 
-## 5. 테스트 범위
+## 5. 입출력 예시
 
-압축을 풀고 `python contracts.py`를 실행한다. posting_format.json은 가상 공고 입력이고 handoff.json은 추천과 분석, 로드맵, 통계의 예상 결과다. SQL은 2개 포지션 중 1개에 등장한다. 데이터 분석 직무에서 SQL은 충족, Python 프로젝트 경험은 확인 필요다.
-
-이 예시는 문자열 검색과 단순 일치로 모듈 연결을 검사한다. 실제 DB·임베딩·LLM·MCP 호출, 마감 처리, 자연어 해석과 일정 조회는 각 기능에서 구현한다. 데모의 parse_posting은 제공한 원문만 허용한다.
+[공고 입력](posting_format.json)과 [모듈 간 전달 예시](handoff.json)는 팀이 합의한 v3 데이터 형식을 보여 준다. 실제 연동에서는 추천 결과에 포함된 포지션 ID를 사용한다.

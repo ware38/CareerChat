@@ -10,7 +10,7 @@ from urllib.robotparser import RobotFileParser
 from bs4 import BeautifulSoup
 
 from ingestion.jobkorea import AGENT
-from ingestion.sections import sections
+from ingestion.core.sections import sections
 
 KAKAO = "https://career.kakaostyle.com"
 IMAGE = "https://imgraph.jobkorea.co.kr"
@@ -70,7 +70,7 @@ class Supplement:
             data = res.read(8000001)
         if len(data)>8000000:
             raise ValueError("이미지 용량 제한 초과")
-        from ingestion.win_ocr import recognize
+        from ingestion.core.win_ocr import recognize
         return recognize(BytesIO(data))
 
     def enrich(self, page, folder, ocr):

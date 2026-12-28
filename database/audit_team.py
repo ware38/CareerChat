@@ -7,9 +7,10 @@ import psycopg
 from dotenv import dotenv_values
 
 from database.connection import ENV_PATH, database_url, run
-from database.readers import FILES
 from database.team_check import verify
 from rag.vectors import model_name
+
+FILES = {user: ENV_PATH.with_name(".env." + user) for user in ("career_b", "career_c")}
 
 
 def expected(folder, today):

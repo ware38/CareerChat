@@ -2,9 +2,26 @@
 import argparse
 import math
 
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
+import json
+
 from database.connection import connect
-from ingestion.grades import FOLDER, active_issue, documents, read
-from rag.vectors import model_name, query_vector
+from rag.vectors import query_vector
+
+FOLDER = Path("data/private/skill_index")
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def documents(rows, model):
+    for row in rows:
+        text = row["role"] + "\n" + "\n".join(e["header"] + " " + e["evidence"] for e in row["excerpts"])
+        key = sha256((model + "\n" + text).encode()).hexdigest()
+        yield key, text
 
 
 def cached(rows, model, folder=FOLDER):
@@ -15,45 +32,6 @@ def cached(rows, model, folder=FOLDER):
         yield row, vector
 
 
-def publish(rows):
-    from psycopg.types.json import Jsonb
-
-    if not rows or any(r["grade"] != "B" or not r["excerpts"] for r in rows):
-        raise ValueError("B등급 근거가 필요합니다.")
-    model = model_name()
-    records = [(r["source_site"], r["source_posting_id"], r["source_position_id"],
-                r["deadline"], Jsonb(r), model, str(v)) for r, v in cached(rows, model)]
-    with connect() as db:
-        db.execute("CREATE SCHEMA IF NOT EXISTS career_reference")
-        db.execute("GRANT USAGE ON SCHEMA career_reference TO career_b, career_c")
-        db.execute("""CREATE TABLE IF NOT EXISTS career_reference.skills (
-            site text, posting text, position_key text, deadline date,
-            payload jsonb NOT NULL, model text NOT NULL, embedding vector(1536) NOT NULL,
-            current_batch boolean NOT NULL DEFAULT true,
-            PRIMARY KEY(site, posting, position_key))""")
-        db.execute("ALTER TABLE career_reference.skills ENABLE ROW LEVEL SECURITY")
-        db.execute("GRANT SELECT ON career_reference.skills TO career_b, career_c")
-        db.execute("DROP POLICY IF EXISTS team_read ON career_reference.skills")
-        db.execute("""CREATE POLICY team_read ON career_reference.skills FOR SELECT
-                      TO career_b, career_c USING (current_batch)""")
-        previous = db.execute("SELECT count(*) AS n FROM career_reference.skills WHERE current_batch").fetchone()["n"]
-        if previous and len(records) < previous * 0.8:
-            raise ValueError("이전 B등급보다 20% 이상 감소했습니다. 원본 큐 누락을 확인하세요.")
-        db.execute("UPDATE career_reference.skills SET current_batch=false WHERE current_batch")
-        with db.cursor() as cur:
-            cur.executemany("""INSERT INTO career_reference.skills
-                (site,posting,position_key,deadline,payload,model,embedding)
-                VALUES (%s,%s,%s,%s,%s,%s,%s::vector)
-                ON CONFLICT (site,posting,position_key) DO UPDATE SET
-                deadline=excluded.deadline, payload=excluded.payload, model=excluded.model,
-                embedding=excluded.embedding, current_batch=true""", records)
-        count = db.execute("""SELECT count(*) AS n FROM career_reference.skills
-                            WHERE current_batch AND model=%s""", (model,)).fetchone()["n"]
-        if count != len(rows):
-            raise ValueError("B등급 저장 수 불일치")
-    print("B등급 저장 및 재조회 완료", count)
-
-
 def search_skill_evidence(query, limit=5, *, local=False):
     """직무와 원문 발췌가 포함된 B등급 참고 자료만 반환한다."""
     if not query.strip() or not 1 <= limit <= 20:
@@ -61,9 +39,10 @@ def search_skill_evidence(query, limit=5, *, local=False):
     model, vector = query_vector(query)
     if local:
         rows = read(FOLDER / "grades.json")["rows"]
+        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
         scores = []
         for row, v in cached(rows, model):
-            if not active_issue(dict(row, is_closed=False)):
+            if not row.get("deadline") or row["deadline"] >= today:
                 score = math.sumprod(v, vector) / (math.hypot(*v) * math.hypot(*vector))
                 scores.append(dict(row, score=score))
         return sorted(scores, key=lambda r: -r["score"])[:limit]

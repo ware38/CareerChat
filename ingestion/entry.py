@@ -9,7 +9,8 @@ from bs4 import BeautifulSoup
 
 from ingestion.night import add_positions, KST
 from ingestion.jobkorea import ROOT
-from ingestion.scale import Busy, ScaleClient, blocked, checkpoint, counts, exclusive, links, process, queue, read
+from ingestion.core.collection import Busy, ScaleClient, blocked, counts, exclusive, read
+from ingestion.crawl import checkpoint, links, process, queue
 
 FOLDER = Path("data/raw/entry03")
 ROLES = (

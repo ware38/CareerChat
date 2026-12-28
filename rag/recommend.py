@@ -1,19 +1,21 @@
 """시연 및 Streamlit 추천 화면용. 결과는 합격 확률이 아닌 근거 기반 순위다."""
+import json
 import re
 import sqlite3
 from contextlib import closing
 
-from database.connection import connect
-from ingestion.prototype import DB, read
+from database.connection import DEMO_DB, connect
 from rag.jobs import _rows
 from rag.profile import skill_key
-from rag.occupations import business_role
+from rag.occupations import business_role, role_match
+from rag.chat.intent import role_key
 
 
 def presets():
-    if not (DB.parent / "vectors.json").exists():
+    path = DEMO_DB.with_name("vectors.json")
+    if not path.is_file():
         return {}
-    cache = read("vectors.json")
+    cache = json.loads(path.read_text(encoding="utf-8"))
     return {text: (cache["model"], vec) for text, vec in cache["questions"].items()}
 
 
@@ -25,7 +27,7 @@ def candidates(track, source, vector=None, *, sizes=False):
             fill_sizes(db, rows)
         return rows
     if source == "local":
-        with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(DEMO_DB.as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             return read_rows(db)
     if source != "supabase":
@@ -168,3 +170,24 @@ def recommend(rows, profile, *, region="전국", employment="전체", priority="
                             matched=hits, matched_required=required, matched_preferred=preferred,
                             local=local, best=best, rank_value=score))
     return sorted(ranking, key=lambda r: (-r["rank_value"],r["posting_job_id"]))[:top_k]
+
+
+def rank_jobs(rows, profile, filters, track, targets):
+    """직무명이 일치하는 공고와 관련 직무 후보를 구분한다."""
+    f = filters
+    role = f.get("role","전체")
+    region = f.get("region","전국")
+    prefs = dict(skills=[], certificates=[], career=track, experience_years=f.get("years"))
+    prefs.update(profile)
+    roles = role.split(" / ") if role and role != "전체" and not targets else []
+    def title_fit(title):
+        if any(role_key(r) == role_key(title) for r in roles):
+            return 1
+        return .8 if any(role_match(r, title, role_key) for r in roles) else 0
+    hits = recommend(rows,prefs,region=region,strict=not f.get("prefer"),
+                     role_score=title_fit if roles else None,
+                     employment=f.get("employment","전체"),top_k=len(rows),
+                     priority=f.get("priority", "근무지" if f.get("prefer") else "직무"))
+
+    exact = [r for r in hits if title_fit(r["role"])] if roles else hits
+    return hits, roles, exact

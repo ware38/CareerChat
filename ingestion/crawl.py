@@ -11,7 +11,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 
 from ingestion.batch import collect
-from ingestion.supplement import Supplement
+from ingestion.core.supplement import Supplement
 from ingestion.jobkorea import JobKorea, ROOT, identify, inspect_page
 
 

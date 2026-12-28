@@ -6,11 +6,16 @@ from pathlib import Path
 from time import sleep
 from urllib.error import HTTPError
 
-from ingestion.business import KEYWORDS
-from ingestion.expand import awake, checkpoint, links, prepare, process, queue, read
+from ingestion.crawl import checkpoint, links, process, queue
+from ingestion.core.collection import awake, prepare, read, Busy, ScaleClient, blocked, counts, exclusive
 from ingestion.jobkorea import KST
 from ingestion.publish_backend import active_issue
-from ingestion.scale import Busy, ScaleClient, blocked, counts, exclusive
+
+KEYWORDS = ("회계 신입", "마케팅 인턴", "인사 신입", "물류 신입", "영업관리 신입", "경영기획 신입",
+            "재무 인턴", "품질관리 신입", "구매 신입", "무역 신입", "인사 인턴", "경영지원 신입",
+            "생산관리 신입", "디자인 인턴", "해외영업 신입", "세무회계 신입", "퍼포먼스 마케터",
+            "경영지원 인턴", "물류관리 신입", "인사총무", "영업지원 신입", "재무회계 신입")
+
 
 ROOT = Path("data")
 FOLDER = ROOT / "raw/night01"

@@ -10,7 +10,6 @@ COPY .streamlit/config.toml .streamlit/
 COPY agent/ agent/
 COPY database/ database/
 COPY frontend/ frontend/
-COPY ingestion/ ingestion/
 COPY rag/ rag/
 COPY schemas/ schemas/
 USER careerchat

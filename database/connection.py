@@ -8,6 +8,10 @@ from pathlib import Path
 ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 
 
+# 로컬에 이미 준비된 읽기 전용 시연 DB가 있을 때만 선택할 수 있다.
+DEMO_DB = ENV_PATH.parent / "data/private/demo/preview.sqlite"
+
+
 def database_url():
     if os.environ.get("DATABASE_URL"):
         return os.environ["DATABASE_URL"]
@@ -21,7 +25,7 @@ def database_url():
 def connect():
     url = database_url()
     if not url:
-        raise RuntimeError("DATABASE_URL을 설정하세요. 로컬 데모는 python -m ingestion.demo")
+        raise RuntimeError("프로젝트 루트의 .env에 DATABASE_URL을 설정하세요.")
     if url.startswith("sqlite:///"):
         db = sqlite3.connect(url.removeprefix("sqlite:///"))
         db.row_factory = sqlite3.Row

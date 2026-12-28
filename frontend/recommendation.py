@@ -9,7 +9,7 @@ import streamlit as st
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ingestion.prototype import DB
+from database.connection import DEMO_DB
 from rag.conversation import Conversation
 from rag.models import setting
 
@@ -18,38 +18,7 @@ ICON = """<svg viewBox="0 0 48 48" aria-hidden="true" fill="none">
 <rect x="2" y="2" width="44" height="44" rx="15" fill="#04664f"/>
 <path d="M13 18a5 5 0 0 1 5-5h12a5 5 0 0 1 5 5v9a5 5 0 0 1-5 5h-7l-8 5v-6a5 5 0 0 1-2-4z" fill="#fff"/>
 <path d="M18 25l4-4 4 3 5-6m-5 0h5v5" stroke="#06745a" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.2"/></svg>"""
-CSS = """
-<style>
-.stMainBlockContainer{max-width:870px;padding:1.7rem 2rem 4rem}
-.stApp{background:radial-gradient(ellipse at 50% 15%,#f0faf6 0%,#fbfcfc 52%,#fafbfb 100%)}
-header[data-testid=stHeader]{background:transparent;height:0}
-[data-testid=stToolbar],#MainMenu,[data-testid=stDecoration]{display:none}
-[data-testid=stBottomBlockContainer]{max-width:870px;padding:1rem 2rem 1.5rem}
-[data-testid=stBottom]>div{background:transparent}
-[data-testid=stChatInput]{background:white;border:1px solid #a8c5b9;border-radius:20px;
-box-shadow:0 6px 22px #1743380d;padding:9px 10px}
-[data-testid=stChatInput] textarea{font-size:16px;line-height:1.55}
-.brand,.bot{display:flex;align-items:center;gap:9px;letter-spacing:-.6px;font-weight:800;color:#123e36}
-.brand{font-size:22px}.brand svg{width:37px}.bot svg{width:30px}.bot{font-size:16px;margin-top:10px}
-.hero{text-align:center;margin:clamp(28px,9vh,110px) auto 26px}
-.hero svg{width:64px;filter:drop-shadow(0 7px 10px #11513d20)}
-.hero h1{font-size:clamp(27px,4.2vw,38px);letter-spacing:-1.8px;font-weight:800;line-height:1.3;color:#123c34;padding:16px 0 12px}
-.hero p{color:#546e68;font-size:16px;letter-spacing:-.25px;line-height:1.65;margin:0}
-.mymsg{margin:18px 0 0 auto;width:fit-content;max-width:87%;background:#096855;color:white;
-padding:13px 19px;border-radius:19px 19px 4px 19px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
-[data-testid=stButton] button{border-radius:14px;border:1px solid #d5e3de;background:#ffffff;color:#204940;
-min-height:42px;box-shadow:0 2px 4px #07251e04}
-[data-testid=stButton] button:hover{background:#edf9f4;border-color:#62aa92}
-[class*=st-key-starter] button{min-height:74px;justify-content:flex-start;text-align:left;padding:13px 18px}
-[class*=st-key-starter] button p{font-size:15px;font-weight:550}
-.ref{padding:11px 0 12px;border-bottom:1px solid #e0ebe6;font-size:15px;color:#526861;line-height:1.65}
-.ref small{font-size:12px;color:#657f76}.ref a,.ref a:visited{color:#075b49;text-decoration:none;font-weight:700}
-.ref a:hover{text-decoration:underline}.ref b{color:#168466;margin-right:8px}
-.scope{text-align:center;font-size:13px;line-height:1.6;color:#637c72;margin:10px 0 8px}
-[data-testid=stMarkdownContainer] p,[data-testid=stMarkdownContainer] li{line-height:1.75}
-@media(max-width:640px){.stMainBlockContainer{padding:1rem}.hero{margin:20px auto 14px}
-[data-testid=stBottomBlockContainer]{padding:8px 14px 14px}[class*=st-key-starter] button{min-height:52px}}
-</style>"""
+CSS = Path(__file__).with_suffix(".css").read_text(encoding="utf-8")
 
 PROMPTS = [
     ("신입인데 서울에서 지원할 곳을 찾아줘", ":material/travel_explore:"),
@@ -101,12 +70,12 @@ def response(reply):
 
 
 def render():
-    st.markdown(CSS,unsafe_allow_html=True)
+    st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
     brand, reset, options = st.columns([5,1.5,1.3],vertical_alignment="center")
     brand.markdown('<div class="brand">'+ICON+'CareerChat</div>', unsafe_allow_html=True)
     clear = reset.button("새 대화",icon=":material/edit_square:",width="stretch")
     with options.popover("설정",width="stretch"):
-        sources = ["로컬 시연", "Supabase"] if DB.exists() else ["Supabase"]
+        sources = ["로컬 시연", "Supabase"] if DEMO_DB.exists() else ["Supabase"]
         source = "local" if st.radio("공고 데이터",sources)=="로컬 시연" else "supabase"
         online = st.toggle("AI 답변",value=bool(setting("OPENAI_API_KEY")),disabled=not setting("OPENAI_API_KEY"))
         st.caption("AI 답변을 켜면 최근 대화와 검색한 공고 요건을 OpenAI에 전송합니다. 끄면 기본 검색만 사용합니다. 설정을 바꾸면 새 대화를 시작합니다.")

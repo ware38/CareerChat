@@ -11,9 +11,9 @@ from agent.parser import PostingParseError
 from ingestion.crawl import checkpoint
 from ingestion.index_job import bundle
 from ingestion.parse_job import analyze
-from ingestion.structured import structured, verified_track
+from ingestion.core.structured import structured, verified_track
 from ingestion.publish_backend import active_issue, read
-from ingestion.sections import career_issue, sections, merge_duplicates, restore_preferred
+from ingestion.core.sections import career_issue, sections, merge_duplicates, restore_preferred
 from rag.vectors import client, embed, evidence_texts, model_name
 from schemas.posting_extraction import Job
 

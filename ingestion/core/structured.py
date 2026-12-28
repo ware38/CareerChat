@@ -2,7 +2,7 @@
 import re
 
 from ingestion.jobkorea import to_posting
-from ingestion.sections import TECH, YEAR, career_source, sections, shared_years
+from ingestion.core.sections import TECH, YEAR, career_source, sections, shared_years
 from rag.profile import CERTIFICATE, TECH as PROFILE_TECH
 
 

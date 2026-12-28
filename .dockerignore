@@ -5,13 +5,14 @@
 !agent/
 !agent/*.py
 !database/
-!database/*.py
+!database/connection.py
 !database/schema_v3.sql
 !frontend/
 !frontend/*.py
-!ingestion/
-!ingestion/*.py
+!frontend/recommendation.css
 !rag/
 !rag/*.py
+!rag/chat/
+!rag/chat/*.py
 !schemas/
 !schemas/*.py
