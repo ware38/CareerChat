@@ -3,7 +3,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 
-from frontend.dialog import Dialog, picked_number
+from frontend.dialog import Dialog, notice, picked_number
 from frontend.sample_backend import analyze_skills, chat
 
 
@@ -52,6 +52,35 @@ class DialogTest(unittest.TestCase):
         self.dialog.ask("다른 공고 찾아줘")
         self.assertIsNone(self.dialog.job_id)
         self.assertEqual(self.dialog.ask("뭐부터 준비할까?")["reply"]["status"], "no_data")
+
+    def test_선택한_뒤_새_목록이_나오면_그_목록에서_고른다(self):
+        """'보여줘'처럼 찾는 말로 알아듣지 못한 질문에도 B가 새 목록을 줄 수 있다."""
+        def fake(message, profile, job_id=None):
+            return chat("부산", profile) if "보여줘" in message else chat(message, profile, job_id)
+        dialog = Dialog(fake, analyze_skills, roadmap)
+        dialog.ask("공고 추천해줘")
+        dialog.ask("두 번째 조건은?")
+        dialog.ask("부산 공고 보여줘")
+        self.assertEqual(dialog.ask("첫 번째 조건은?")["reply"]["sources"][0]["posting_job_id"], 301)
+
+    def test_목록이_없는_답변은_추천_목록을_지우지_않는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.chat = lambda *_: notice("프로필에 반영했어요.", "ok")
+        self.dialog.ask("나 SQL 할 줄 알아")
+        self.assertEqual(len(self.dialog.jobs), 3)
+
+    def test_상담_중에는_B가_답을_받는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("첫 번째 조건은?")
+        self.dialog.profile["_learning"] = {"stage": "check"}
+        self.dialog.ask("준비한 적 없어요")
+        self.assertEqual(self.calls, [])
+
+    def test_전형을_되물으면_로드맵_대신_그_질문을_보여준다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.analyze = lambda *_: notice("신입과 경력 중 어느 전형인가요?", "ok")
+        turn = self.dialog.ask("첫 번째는 뭘 준비해야 해?")
+        self.assertEqual((turn["reply"]["answer"], turn["plan"]), ("신입과 경력 중 어느 전형인가요?", None))
 
     def test_새_대화는_모두_지운다(self):
         self.dialog.ask("공고 추천해줘")

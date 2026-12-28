@@ -8,7 +8,9 @@ EMPTY_PROFILE = dict(major=None, gpa=None, gpa_scale=None, career=None, experien
                      skills=[], certificates=[], projects=[], preferences={})
 ORDER = {"첫": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
 SEARCH = re.compile(r"찾아|추천|검색|좁혀|다른\s*(?:공고|회사|직무)|목록")
-ROADMAP = re.compile(r"로드맵|준비|뭐부터|무엇부터|보완|(?:자격증|시험|접수)\s*일정|언제\s*접수")
+ROADMAP = re.compile(r"로드맵|준비|공부해야|뭐부터|무엇부터|보완|(?:자격증|시험|접수)\s*일정|언제\s*접수")
+
+ASKING = {"start", "career", "check", "hours"}  # B의 상담이 사용자의 답을 기다리는 단계
 
 
 def picked_number(message):
@@ -66,15 +68,28 @@ class Dialog:
         elif SEARCH.search(message):
             self.job_id = None  # 새로 찾는 질문이면 이전 선택을 쓰지 않는다
 
-        if ROADMAP.search(message) and not (SEARCH.search(message) and self.job_id is None):
+        # 상담 중인 답변("준비한 적 없어요" 등)과 공고를 찾기 전의 막연한 질문은 B의 상담에 맡긴다.
+        counseling = self.profile.get("_learning", {}).get("stage") in ASKING or not (self.jobs or self.job_id)
+        if ROADMAP.search(message) and not counseling and not (SEARCH.search(message) and self.job_id is None):
             if self.job_id is None:
                 return notice("어떤 공고를 준비할지 먼저 골라 주세요. 예: 두 번째 공고는 뭘 준비해야 해?")
             # 항상 지금의 포지션과 프로필로 다시 분석한다. 이전 분석은 재사용하지 않는다.
             turn["analysis"] = self.analyze(self.job_id, self.profile)
+            if turn["analysis"]["status"] == "ok" and not turn["analysis"]["checks"]:
+                return turn["analysis"]  # 전형을 되묻는 등 아직 비교할 요건이 없으면 B의 안내를 보여준다
             turn["plan"] = self.roadmap(turn["analysis"], self.profile)
             return dict(turn["analysis"], status=turn["plan"]["status"], answer=turn["plan"]["answer"])
 
         reply = self.chat(message, self.profile, self.job_id)
-        if self.job_id is None and reply["status"] != "error":
-            self.jobs = list(reply["sources"])  # 화면의 순서와 서버 ID를 함께 기억한다
+        self._remember(reply)
         return reply
+
+    def _remember(self, reply):
+        """화면에 새 목록이 나왔으면 순서와 서버 ID를, 한 건을 분석했으면 그 포지션을 기억한다."""
+        ids = [s["posting_job_id"] for s in reply["sources"]]
+        if len(ids) == 1 and reply["checks"]:
+            self.job_id = ids[0]
+        elif ids and ids != [self.job_id]:
+            self.jobs, self.job_id = list(reply["sources"]), None
+        elif reply["status"] == "no_data" and self.job_id is None:
+            self.jobs = []

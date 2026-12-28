@@ -40,7 +40,7 @@ def profile_form(dialog):
         major = st.text_input("전공", p["major"] or "")
         career = st.selectbox("구분", ["선택 안 함", "신입", "경력"],
                               index=["선택 안 함", "신입", "경력"].index(p["career"] or "선택 안 함"))
-        years = st.number_input("경력 연수", 0, 50, p["experience_years"] or 0, help="경력일 때만 써요.")
+        years = st.number_input("경력 연수", 0, 50, int(p["experience_years"] or 0), help="경력일 때만 써요.")
         skills = st.text_input("기술", ", ".join(p["skills"]), placeholder="SQL, Python")
         certificates = st.text_input("자격증", ", ".join(p["certificates"]), placeholder="SQLD")
         projects = st.text_area("프로젝트", "\n".join(p["projects"]), placeholder="한 줄에 하나씩")
