@@ -126,12 +126,12 @@ def tool_args(call):
 
 # 각 도구의 설명과 실제 Python 검증에 같은 스키마를 사용한다.
 TOOLS = {
-    "summarize_jobs": ("기업 규모별·직무별 통계나 인기 기술·자격증 순위를 집계한다.", Summary),
+    "summarize_jobs": ("기술·자격증의 전체, 기업 규모별, 직무별 언급 통계나 순위를 표로 보여준다.", Summary),
     "find_references": ("특정 직무에 필요한 역량이나 자격증에 관해 참고용 공고 원문을 찾는다.", References),
     "save_profile": ("사용자가 스펙이나 희망 조건을 알려 주거나 수정할 때 저장한다. 추천도 원하면 search_jobs 사용.", ProfileUpdate),
     "search_jobs": ("조건에 맞는 채용공고를 검색하거나 추천한다.", Search),
     "get_job_detail": ("선택한 직무의 공고 내용이나 필수·우대 요건을 조회한다.", Arguments),
-    "get_skill_stats": ("기술이나 자격증이 언급된 직무 수와 비율을 조회한다.", Statistics),
+    "get_skill_stats": ("기술이나 자격증 하나가 언급된 포지션 수와 비율을 조회한다.", Statistics),
     "analyze_skills": ("선택한 직무의 요건과 사용자 역량을 비교해 직무적합도와 항목별 근거를 알려 준다.", Arguments),
     "build_roadmap": ("선택한 직무를 분석한 뒤 준비 순서와 자격증 일정을 안내한다.", Arguments),
 }

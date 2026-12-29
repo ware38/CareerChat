@@ -1,0 +1,121 @@
+"""통계 숫자, 비교표, 순위가 같은 포지션과 요건을 집계하는지 확인한다."""
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from agent.chat import _statistics, _summary, chat
+from rag import jobs
+
+
+def req(text, *tags, kind="required"):
+    return dict(kind=kind, evidence=text, keywords=list(tags))
+
+
+def position(jid, title, size, *requirements):
+    return dict(posting_job_id=jid, role=title, company_size=size, requirements=list(requirements))
+
+
+class StatisticsTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            position(1, "DBA", "중소기업",
+                     req("정보처리\n기사, SQL 추출", "SQL"),
+                     req("SQL Server, 정보처리기사", "정보처리기사", kind="preferred")),
+            position(2, "DB 엔지니어", "중소기업",
+                     req("관련 자격 보유", "정보처리기사"), req("MySQL, SQLD, PostgreSQL")),
+            position(3, "백엔드 개발자", None,
+                     req("정보처리 기사, sql", kind="preferred"), req("보안 관련 경험")),
+            position(4, "보안 담당자", "대기업", req("리눅스"), req("엑셀 활용")),
+        ]
+        mock = patch.object(jobs, "candidates", return_value=self.rows)
+        self.candidates = mock.start()
+        self.addCleanup(mock.stop)
+
+    def check_total(self, skill, matched, total=4, **kwargs):
+        args = dict(skill=skill, **kwargs)
+        single = _statistics(args)
+        table = _summary(dict(args, group_by="all"))
+        self.assertEqual(single["stats"], dict(skill=skill, matched=matched, total=total, rate=matched/total))
+        self.assertIn(f"| 전체 | {total} | {skill} {matched}개({matched/total:.1%}) |", table["answer"])
+
+    def test_certificate_in_tag_or_evidence_including_whitespace(self):
+        for name in ("정보처리기사", "정보처리 기사"):
+            self.check_total(name, 3)
+            self.check_total(name, 2, requirement_type="required")
+            self.check_total(name, 2, requirement_type="preferred")
+
+    def test_sql_deduplicates_across_kinds_and_skips_other_names(self):
+        self.check_total("SQL", 2)
+        self.check_total("SQL", 1, requirement_type="required")
+        self.check_total("SQL", 2, requirement_type="preferred")
+        self.check_total("SQLD", 1)
+
+    def test_rankings_count_untagged_mentions(self):
+        ranking = _summary(dict(group_by="all"))["answer"]
+        self.assertIn("SQL 2개(50.0%)", ranking)
+        self.assertIn("정보처리기사 3개(75.0%)", ranking)
+        self.rows[:] = [position(5, "개발자", None, req("정보처리 기사 및 SQL"))]
+        certs = _summary(dict(group_by="all", certificates_only=True))["answer"]
+        self.assertIn("정보처리기사 1개(100.0%)", certs)
+        self.assertNotIn("SQL", certs)
+
+    def test_skill_is_not_reinterpreted_as_role(self):
+        self.check_total("보안", 1)
+        self.check_total("리눅스", 1)
+        self.check_total("Excel", 1)
+
+    def test_role_table_and_filtered_population(self):
+        for name in ("DBA", "DB 엔지니어", "데이터베이스 관리자"):
+            self.check_total("SQL", 1, total=2, filters={"role": name})
+        answer = _summary(dict(group_by="role", skill="SQL"))["answer"]
+        self.assertIn("| DBA | 2 | SQL 1개(50.0%) |", answer)
+        self.assertIn("| 백엔드 | 1 | SQL 1개(100.0%) |", answer)
+        self.assertIn("| 보안 | 1 | SQL 0개(0.0%) |", answer)
+
+    def test_company_size_excludes_only_unknown_sizes(self):
+        answer = _summary(dict(group_by="company_size", skill="정보처리기사"))["answer"]
+        self.assertTrue(self.candidates.call_args.kwargs["sizes"])
+        self.assertIn("미확인 1개 제외", answer)
+        self.assertIn("| 중소기업 | 2 | 정보처리기사 2개(100.0%) |", answer)
+        self.assertIn("| 대기업 | 1 | 정보처리기사 0개(0.0%) |", answer)
+
+    def test_zero_matches_is_not_empty_population(self):
+        self.check_total("Python", 0)
+        self.rows.clear()
+        self.assertEqual(_statistics(dict(skill="SQL"))["status"], "no_data")
+        self.assertEqual(_summary(dict(group_by="all", skill="SQL"))["status"], "no_data")
+
+    @patch("agent.chat.get_client")
+    def test_followup_passes_the_previous_tool_arguments_to_the_model(self, factory):
+        def tool(name, **args):
+            call = SimpleNamespace(type="function_call", name=name, arguments=json.dumps(args))
+            return SimpleNamespace(status="completed", output=[call], output_text="")
+
+        create = factory.return_value.__enter__.return_value.responses.create
+        scope = dict(skill="정보처리기사", requirement_type="preferred", filters={"location": "서울"})
+        create.side_effect = [
+            tool("get_skill_stats", **scope),
+            tool("summarize_jobs", group_by="all", **scope),
+            tool("get_skill_stats", skill="SQL"),
+        ]
+        profile = {}
+        first = chat("서울에서 정보처리기사 우대가 몇 개야?", profile)
+        self.assertEqual(first["stats"]["matched"], 2)
+        table = chat("표로 보여줘", profile)
+        content = create.call_args.kwargs["input"][-2]["content"]
+        self.assertEqual(json.loads(content.removeprefix("직전 통계 조건 ")), scope)
+        self.assertIn("정보처리기사 2개(50.0%)", table["answer"])
+        self.assertEqual(self.candidates.call_args.args[0]["region"], "서울")
+        chat("전체 SQL 언급 건수는?", profile)
+        self.assertNotIn("region", self.candidates.call_args.args[0])
+        self.assertEqual(profile["_last_stats"], {"skill": "SQL"})
+
+    def test_search_keeps_only_relevant_evidence_for_all_requested_terms(self):
+        rows = list(jobs._matching(self.rows, None, ["정보처리기사", "SQL"]))
+        self.assertEqual([row["posting_job_id"] for row in rows], [1, 3])
+        self.assertEqual(len(rows[1]["requirements"]), 1)
+        rows = list(jobs._matching(self.rows, "required", ["SQL", "정보처리기사"]))
+        self.assertEqual([row["posting_job_id"] for row in rows], [1])
+        self.assertEqual(len(rows[0]["requirements"]), 1)
+        self.assertEqual(list(jobs._matching(self.rows, None, ["SQL 추출 SQL"])), [])

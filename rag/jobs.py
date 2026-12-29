@@ -1,13 +1,11 @@
 """A 담당 검색·상세·통계. 키워드 또는 선택적 코사인 유사도 검색."""
 import json
 import math
-import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
 from database.connection import DEMO_DB, connect, run
 from rag import statistics, vectors
-from rag.profile import skill_key
 from rag.recommend import database_role, conditions, eligible, embedding_query, similarity_order, title_matches
 
 FIELDS = {"role", "location", "career", "employment_type", "company_size", "sector"}
@@ -151,30 +149,18 @@ def candidates(filters, *, source="supabase", vector=None, sizes=False):
         return rows
 
 
-def _mentions(req, term):
-    key = skill_key(term)
-    if any(skill_key(tag) == key for tag in req.get("keywords", [])):
-        return True
-    # 원문에서 줄바꿈이 들어간 자격증도 찾되 SQL과 MySQL, SQLD는 구분한다.
-    pattern = re.escape(key).replace(r"\ ", r"\s+")
-    if re.fullmatch("[가-힣]+", key):
-        pattern = r"\s*".join(key)
-    else:
-        pattern = r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9])"
-    return bool(re.search(pattern, req["evidence"], re.I))
-
-
 def _matching(rows, kind, terms):
     if kind not in (None, "required", "preferred"):
         raise ValueError("지원하지 않는 요건 구분")
+    keys = {statistics.keyword_key(word) for word in terms}
     for row in rows:
         reqs = [r for r in row["requirements"] if not kind or r["kind"] == kind]
-        if terms:
+        if keys:
             # 같은 포지션에서 모든 지정 항목을 확인한 뒤 해당 근거만 반환한다.
-            matches = [[r for r in reqs if _mentions(r, word)] for word in terms]
-            if not all(matches):
+            matches = [(r, statistics.mentioned_keys(r, keys)) for r in reqs]
+            if {key for _, hits in matches for key in hits} != keys:
                 continue
-            reqs = [r for r in reqs if any(r in group for group in matches)]
+            reqs = [r for r, hits in matches if hits]
         if reqs:
             yield dict(row, requirements=reqs)
 
@@ -186,7 +172,8 @@ def get_skill_stats(skill: str, filters: dict | None = None, *, requirement_type
         raise ValueError("kind는 required 또는 preferred입니다.")
     scope = conditions(filters)
     rows = statistics.for_role(candidates(scope), scope.get("role"))
-    matched = sum(1 for _ in _matching(rows, kind, [skill]))
+    key = statistics.keyword_key(skill)
+    matched = statistics.frequencies(rows, [key], kind)[key]
     return dict(skill=skill, matched=matched, total=len(rows), rate=matched/len(rows) if rows else None)
 
 

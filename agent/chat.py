@@ -58,16 +58,18 @@ refine과 within_results에서는 기존 맞춤 추천을 유지하도록 use_pr
 이때 정확히 찾는 단어를 query에 반복하지 않는다. 가정한 보유 여부는 프로필에 저장하지 않는다.
 보유 역량을 활용하는 맞춤 추천은 use_profile=true와 profile_update를 사용하며 공고의 필수 필터로 강제하지 않는다.
 예: '정보처리기사 우대 비율' → get_skill_stats({"skill":"정보처리기사","requirement_type":"preferred"})
-직무별·기업 규모별 비교, 기술 순위는 summarize_jobs. 직무의 역량·자격증 예시를 묻는 경우 find_references.
+직무별·기업 규모별 비교, 표와 순위는 summarize_jobs. 특정 기술·자격증을 물으면 skill에 그대로 넣는다.
+예: '정보처리기사 언급 건수를 표로 보여줘' → summarize_jobs({"group_by":"all","skill":"정보처리기사"})
+직무의 역량·자격증 예시를 묻는 경우 find_references.
 공고의 요건을 검색할 때는 find_references 대신 search_jobs를 사용한다.
 전체 공고, 지역만, 전형만을 요청해도 직무를 되묻지 말고 바로 search_jobs를 호출한다.
 예: '경력직 모집 공고 보여줘' → search_jobs({"filters":{"career":"경력"}})
 조건을 임의로 추가하지 않는다. SQL만 말하면 query='SQL'이다. 기술로부터 직무나 업종을 추측하지 않는다.
-기술·자격증의 언급 건수나 비율은 get_skill_stats로 집계한다. 통계의 role은 직무명과 정확히 일치한다.
+표를 요청하지 않은 기술·자격증 하나의 언급 건수나 비율은 get_skill_stats로 집계한다. 통계의 role은 직무군 조건이다.
 공고 자체의 내용은 get_job_detail, 선택한 공고와 사용자 역량의 비교는 analyze_skills,
 추천 후 '내가 더 확인할 조건', '부족한 부분'처럼 프로필과 대조해야 하는 질문도 analyze_skills를 사용한다.
 준비 순서나 시험 일정은 build_roadmap이다. 직무 번호와 프로필은 서버가 자동으로 넣는다.
-통계에 집계할 기술이 빠지면 기술명을 묻는다. 질문이 모호하면 한 가지만 되묻는다.
+기술 순위는 skill을 생략한다. 단일 기술 통계에 기술명이 빠지면 기술명을 묻는다. 질문이 모호하면 한 가지만 되묻는다.
 공고 내용이나 수치를 지어내지 않는다."""
 
 ASK_INTEREST = "어떤 일을 해 보고 싶으세요? 아직 모르겠다면 원하는 근무 지역이나 해 본 일 한 가지만 알려 주세요."
@@ -174,7 +176,7 @@ def _statistics(args):
     scope = f"{conditions} 조건의 " if conditions else "전체 "
     answer = (
         f"{scope}검수 포지션 {total}건 중 {matched}건({stats['rate']:.1%})에서 "
-        f"{label} 요건에 ‘{skill}’ 문구가 있습니다. "
+        f"{label} 요건의 태그 또는 원문에 ‘{skill}’이 언급됐어요. "
         "같은 포지션에서 여러 번 언급해도 한 건으로 셉니다."
     )
     return make_reply("ok", answer, stats=stats)
@@ -186,11 +188,14 @@ def _summary(args):
     from rag.recommend import conditions
 
     filters = conditions(args.get("filters"))
-    group = {"role": "직무별", "company_size": "기업 규모별", "all": "전체"}[args["group_by"]]
-    kind = {"preferred": "우대", "required": "필수"}.get(args.get("requirement_type"), "")
-    subject = args.get("skill") or ("자격증" if args["certificates_only"] else "기술")
     rows = candidates(filters, sizes=args["group_by"] == "company_size")
-    return make_reply("ok", statistics.summarize(rows, f"{group} {kind} {subject}", filters))
+    rows = statistics.for_role(rows, filters.get("role"))
+    if not rows:
+        return make_reply("no_data", "조건에 맞는 검수 포지션이 없어 비율을 계산할 수 없습니다.")
+    return make_reply("ok", statistics.summarize(
+        rows, filters, group_by=args["group_by"], skill=args.get("skill"),
+        requirement_type=args.get("requirement_type"), certificates_only=args.get("certificates_only", False),
+    ))
 
 
 def _execute(name, args, profile, job_id):
@@ -266,6 +271,11 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         context = json.dumps({"조건": previous, "직전 결과 수": len(ids)}, ensure_ascii=False)
         inputs.insert(0, {"role": "assistant", "content": "직전 검색 " + context})
     instructions = INSTRUCTIONS + "\n" + selection
+    last_stats = profile.pop("_last_stats", None)
+    if last_stats:
+        inputs.insert(-1, {"role": "assistant", "content": "직전 통계 조건 " + json.dumps(last_stats, ensure_ascii=False)})
+        instructions += ("\n직전 통계를 '표로 보여줘'처럼 형식만 바꿔 달라면 skill, filters, requirement_type을 "
+                         "유지해 summarize_jobs를 호출한다. 별개의 새 질문에 이전 조건을 추가하지 않는다.")
     choice = {"type": "function", "name": "search_jobs"} if personal_request else "auto"
     for attempt in range(2):
         response = client.responses.create(
@@ -351,6 +361,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
     # 검색 범위와 화면에 표시할 개수를 분리한다. 후속 검색에는 요청 개수만 보존한다.
     lookup = dict(args, top_k=PERSONAL_WINDOW, include_reserve=True) if personal else args
     reply = _execute(name, lookup, profile, job_id)
+    if name in ("get_skill_stats", "summarize_jobs") and reply["status"] == "ok":
+        profile["_last_stats"] = args
     if personal and reply["sources"]:
         scoring = dict(profile)
         if args.get("filters", {}).get("career"):
