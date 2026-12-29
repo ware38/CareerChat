@@ -1,5 +1,6 @@
 """C 담당. 취업 준비 로드맵 화면.  실행: python -m streamlit run frontend/roadmap.py"""
 import json
+from html import escape
 import sys
 from pathlib import Path
 
@@ -29,9 +30,53 @@ def load_input():
     return example["analysis"], example["profile"], True
 
 
+CHECK_STYLE = """
+<style>
+.cc-checks {font-size:0.95rem; line-height:1.55; color:inherit}
+.cc-checks .cc-item {display:flex; align-items:baseline; gap:0.8rem; padding:0.58rem 0}
+.cc-checks .cc-item + .cc-item {border-top:1px solid rgba(128,140,150,.22)}
+.cc-checks .cc-text {min-width:0; flex:1; word-break:keep-all; overflow-wrap:anywhere}
+.cc-checks .cc-tag {white-space:nowrap; flex:none; text-align:center; min-width:4.6rem;
+  padding:0.12rem 0.48rem; border-radius:0.45rem; font-size:0.81rem; font-weight:600}
+.cc-checks .met {color:#056247; background:#dbf4e9}
+.cc-checks .unmet {color:#a32e25; background:#fee8e5}
+.cc-checks .unknown {color:#80500b; background:#fff2d4}
+.cc-checks details {font-size:0.87rem; margin-top:0.22rem}
+.cc-checks summary {cursor:pointer; color:#096855; width:fit-content}
+.cc-checks .cc-quote {border-left:2px solid #b5ccc4; margin-top:0.35rem; padding-left:0.7rem}
+</style>
+"""
+
+
+def _check_row(check):
+    def clean(value):
+        return " ".join(value.split()).lstrip("·•▪◦ ")
+
+    result = check["result"]
+    label = RESULT[result]
+    evidence = clean(check["evidence"])
+    name = clean(check["name"]) or evidence
+    detail = ""
+    if evidence and evidence != name:
+        detail = ('<details><summary>공고 원문 보기</summary>'
+                  f'<div class="cc-quote">{escape(evidence)}</div></details>')
+    return (f'<div class="cc-item"><span class="cc-tag {result}">{label}</span>'
+            f'<div class="cc-text">{escape(name)}{detail}</div></div>')
+
+
 def show_checks(checks):
-    st.table([{"구분": "필수" if c["kind"] == "required" else "우대", "조건": " ".join(c["name"].split()),
-               "결과": RESULT[c["result"]], "공고 근거": " ".join(c["evidence"].split())} for c in checks])
+    if any(c["result"] == "unknown" for c in checks):
+        st.caption("‘확인 필요’는 현재 프로필만으로 충족 여부를 판단하기 어려운 항목이에요.")
+    required = any(c["kind"] == "required" for c in checks)
+    for kind, title in (("required", "필수 요건"), ("preferred", "우대 사항")):
+        items = [c for c in checks if c["kind"] == kind]
+        if not items:
+            continue
+        counts = {code: sum(c["result"] == code for c in items) for code in RESULT}
+        summary = " · ".join(f"{RESULT[k]} {n}개" for k, n in counts.items() if n)
+        with st.expander(f"**{title}**　{summary}", expanded=kind == "required" or not required):
+            rows = "".join(_check_row(item) for item in items)
+            st.html(CHECK_STYLE + f'<div class="cc-checks">{rows}</div>')
 
 
 def show_certificates(rows):

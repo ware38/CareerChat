@@ -104,7 +104,16 @@ def show_turn(turn, dialog, latest):
     st.chat_message("user").text(turn["message"])
     reply, plan = turn["reply"], turn["plan"]
     with st.chat_message("assistant"):
-        {"error": st.error, "no_data": st.info}.get(reply["status"], st.markdown)(reply["answer"])
+        answer = reply["answer"]
+        if reply["checks"] and not plan and reply["sources"]:
+            job = reply["sources"][0]
+            # 요건별 집계는 아래 그룹 제목에 표시하되 상담 질문과 안내는 그대로 둔다.
+            if answer.startswith(f"{job['role']} 지원 요건을 비교했습니다.\n"):
+                st.markdown(f"**{job['company']} · {job['role']}**")
+                answer = "\n".join(line for line in answer.splitlines()[1:]
+                                   if not line.startswith(("필수 요건 중 ", "우대 요건 중 ")))
+        if answer:
+            {"error": st.error, "no_data": st.info}.get(reply["status"], st.markdown)(answer)
         if reply["status"] != "ok":
             return
         if plan:
