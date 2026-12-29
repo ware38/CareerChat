@@ -133,6 +133,28 @@ class RoadmapTest(unittest.TestCase):
         self.assertIn("수행 기간 확인", plan["steps"][0]["name"])
         self.assertNotIn("설계", plan["answer"])
 
+    def test_unverified_education_and_duration_cannot_be_decided_by_model(self):
+        profile = {"projects": ["MySQL 운영 경험 2년"]}
+        data = self.analyze(profile, "학력 : 대졸이상", "MySQL 기반 데이터베이스를 2년 이상 운영해 본 경험",
+                            "Python 개발 경험")
+        client = FakeClient(text(json.dumps({"1": "학력 조건은 충족하셨군요.",
+                                             "2": "심화 학습하세요.", "3": "작은 API를 만들어 보세요."})))
+        plan = build_roadmap(data, profile, client=client)
+        sent = json.loads(client.calls[0]["input"])["steps"]
+        self.assertEqual([s["order"] for s in sent], [3])
+        self.assertEqual([s["order"] for s in plan["steps"]], [1, 2, 3])
+        self.assertNotIn("충족하셨", plan["answer"])
+        self.assertIn("지원 자격을 대조", plan["answer"])
+        self.assertIn("직접 수행한 기간", plan["answer"])
+        self.assertIn("작은 API", plan["answer"])
+
+    def test_unknown_advice_does_not_claim_eligibility_or_drop_other_tasks(self):
+        client = FakeClient(text(json.dumps({"1": "이 조건을 충족했어요.", "2": "쿼리를 작성해 보세요."})))
+        plan = build_roadmap(analysis(check("Java", "unknown"), check("SQL", "unknown")), {}, client=client)
+        self.assertNotIn("충족했어요", plan["answer"])
+        self.assertIn("쿼리를 작성해 보세요.", plan["answer"])
+        self.assertEqual(plan["answer"].count("관련 경험이나 자격이 있나요?"), 2)
+
     def test_split_units_keep_one_parent_and_do_not_hide_unknown(self):
         profile = {"projects": ["PostgreSQL 활용 경험"]}
         data = self.analyze(profile, "PostgreSQL 활용 경험 및 DB 설계 및 구축 경험")

@@ -5,7 +5,7 @@ import re
 
 from agent.certificates import find_certificates, get_schedules, related_certificates
 from agent.materials import search
-from agent.fit import assess_fit
+from agent.fit import ELIGIBILITY, assess_fit
 
 MAX_CERTIFICATES = 3
 MAX_MATERIALS = 4
@@ -13,8 +13,8 @@ ADVICE_RULES = """너는 취업 준비를 돕는 상담사다. 주어진 준비 
 - 각 번호(order)의 조언을 그 번호 칸에 한두 문장으로 쓴다. 번호와 항목 이름은 다시 쓰지 않는다.
 - '보완'은 일주일 안에 시작할 수 있는 구체적인 연습 과제를 제안한다.
 - credit에 있는 기술·교육·자격증은 이미 확인한 근거다. 해당 지식을 적용할 과제를 제안한다.
-- '수행 기간 확인'은 작업 경험이 확인된 경우다. 수행한 기간과 공고가 요구하는 기간만 대조한다.
-- '확인'은 경험이나 자격이 있는지 묻고, 없다면 무엇부터 하면 좋을지 이어서 쓴다. 경험이 없다고 단정하지 않는다.
+- '확인'은 경험이 없을 경우를 위한 연습 과제만 쓴다. 확인 질문은 화면에서 따로 붙인다.
+- 지원 조건의 충족 여부나 경험의 유무를 판단하지 않는다.
 - 우대 조건이 부족해도 지원할 수 있다. 합격 가능성은 말하지 않는다.
 - material이 있으면 그 자료의 내용에 맞춰 할 일을 제안하고 자료 이름을 말한다. 없는 자료를 지어내지 않는다.
 - 링크 주소는 쓰지 않는다.
@@ -79,16 +79,31 @@ def _pick_certificates(checks, profile):
     return [n for n in dict.fromkeys(names) if n not in find_certificates(owned)][:MAX_CERTIFICATES]
 
 
-def _basic_answer(steps):
-    lines = []
-    for s in steps:
-        todo = "먼저 보완해 보세요." if s["action"] == "보완" else "관련 경험이나 자격이 있는지 알려 주세요."
-        if s.get("credit"):
-            todo = f"{s['credit']} (50점). 이 기술을 적용한 작업과 결과물을 정리해 보세요."
-        if s.get("duration"):
-            todo = "해당 작업을 직접 수행한 기간이 공고의 기준에 맞는지 확인해 보세요."
-        lines.append(f"{s['order']}. {s['name']}: {todo}")
-    return "\n".join(lines)
+def _fixed_check(step):
+    """지원 자격과 수행 기간은 모델이 추정하지 않고 공고 기준을 안내한다."""
+    if step.get("duration"):
+        return "해당 작업을 직접 수행한 기간이 공고의 기준에 맞는지 확인해 보세요."
+    if step["action"] == "확인" and ELIGIBILITY.search(step["name"]):
+        return "프로필만으로 판단하기 어려워요. 공고의 기준과 본인의 지원 자격을 대조해 주세요."
+    return None
+
+
+def _step_text(step, task):
+    fixed = _fixed_check(step)
+    if fixed:
+        return fixed
+    if step["action"] == "확인":
+        question = "관련 경험이나 자격이 있나요?"
+        return question + " 없다면 다음 연습부터 시작해 보세요. " + task if task else question
+    if task:
+        return task
+    if step.get("credit"):
+        return f"{step['credit']} (50점). 이 기술을 적용한 작업과 결과물을 정리해 보세요."
+    return "먼저 보완해 보세요."
+
+
+def _render(steps, advice):
+    return "\n".join(f"{s['order']}. {s['name']}: {_step_text(s, advice.get(s['order']))}" for s in steps)
 
 
 def _pick_materials(steps, client):
@@ -120,25 +135,28 @@ def _format(steps):
 
 def _advice(client, steps, checks, profile, materials):
     """모델이 쓴 조언. 실패하거나 날짜를 지어내면 기본 문장을 쓴다."""
-    basic = _basic_answer(steps)
-    if client is None:
+    basic = _render(steps, {})
+    tasks = [s for s in steps if not _fixed_check(s)]
+    if client is None or not tasks:
         return basic
     kinds = {c["name"]: "필수" if c["kind"] == "required" else "우대" for c in checks}
     data = dict(steps=[dict(s, kind=kinds[s["name"]], material={k: materials[s["name"]][k] for k in ("title", "summary")}
-                             if s["name"] in materials else None) for s in steps],
+                             if s["name"] in materials else None) for s in tasks],
                 profile={k: profile[k] for k in ("major", "career", "skills", "certificates", "projects")
                          if profile.get(k)})
     try:
         response = client.responses.create(
             model=os.getenv("LLM_MODEL", "gpt-4o-mini"), instructions=ADVICE_RULES,
-            input=json.dumps(data, ensure_ascii=False), text=_format(steps), store=False)
+            input=json.dumps(data, ensure_ascii=False), text=_format(tasks), store=False)
         advice = json.loads(response.output_text)
-        lines = [" ".join(advice[str(s["order"])].split()) for s in steps]
+        lines = {s["order"]: " ".join(advice[str(s["order"])].split()) for s in tasks}
     except Exception as error:  # 모델 장애가 나도 준비 순서는 보여준다
         print(f"[조언 생성 실패] {type(error).__name__}")
         return basic
-    text = "\n".join(f"{s['order']}. {s['name']}: {line}" for s, line in zip(steps, lines))
-    return basic if not all(lines) or re.search(r"20\d\d|\d{1,2}월\s*\d{1,2}일|https?://", text) else text
+    for order, line in list(lines.items()):
+        if re.search(r"20\d\d|\d{1,2}월\s*\d{1,2}일|https?://|충족|미달|하셨|보유하고 계|이미 .*있으", line):
+            del lines[order]
+    return _render(steps, lines)
 
 
 def _default_client():
@@ -165,7 +183,7 @@ def build_roadmap(analysis: dict, profile: dict, *, client=None) -> dict:
     client = client or _default_client()
     certificates = [row for name in _pick_certificates(checks, profile)
                     for row in get_schedules(name)]
-    materials = _pick_materials([s for s in steps if not s.get("duration")], client)
+    materials = _pick_materials([s for s in steps if not _fixed_check(s)], client)
     answer = _advice(client, steps, checks, profile, materials) + _links(materials)
     # 점수 근거는 조언에만 쓰고 화면으로 내보내는 steps는 v3 규격을 유지한다.
     public_steps = [{k: step[k] for k in ("order", "action", "name")} for step in steps]

@@ -9,7 +9,7 @@ from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
-from agent.search_context import merge_search, previous_search, search_snapshot
+from agent.search_context import check_search_request, merge_search, previous_search, search_snapshot
 from agent.tools import FUNCTION_TOOLS, TOOLS, tool_args
 
 
@@ -24,6 +24,12 @@ profile_update에 기술명과 프로젝트 경험을 구분해 넣는다. 업�
 use_profile=true, filters.role='DB 엔지니어', profile_update.skills=['Java','SQL'],
 profile_update.certificates=['정보처리기사','빅데이터분석기사','ADsP','SQLD']로 처리한다.
 사용자가 수상 내역을 구체적으로 밝히지 않으면 특정 기술에 대한 수상으로 추정하지 않는다.
+사용자가 수행한 프로젝트는 기술명만 남기지 말고 수행한 내용을 profile_update.projects에 기록한다.
+공고 개수는 top_k로 보낸다. 보유 기술·자격증을 밝힌 것만으로 requirement_type을 지정하지 않는다.
+예: 'Java, SQL을 사용할 줄 알아. 서울 신입 정보처리기사 우대 공고 3개 추천해줘'는
+profile_update.skills=['Java','SQL'], filters.location='서울', filters.career='신입',
+certificates=['정보처리기사'], requirement_type='preferred', top_k=3, use_profile=true이다.
+이 경우 정보처리기사는 공고에만 필요한 조건이므로 profile_update에는 넣지 않는다.
 각 조건의 강도를 따로 판단한다. 선호·희망은 preferences, 명시적으로 필수인 항목만 required_filters에 넣는다.
 예: '부산에서만 가능하고 인턴이면 좋겠어' → required_filters.location='부산', preferences.employment_type='인턴'.
 '신입으로 지원'은 career, '경력 무관'은 생략한다. 본인 실무 '경력 5년'은 career='경력', experience_years=5다.
@@ -33,6 +39,7 @@ profile_update.certificates=['정보처리기사','빅데이터분석기사','AD
 search_jobs의 profile_update에 새 사실을 함께 담는다. 일회성 검색 조건은 저장하지 않는다.
 직전 검색 조건은 참고 데이터다. 독립된 새 요청이면 mode="new"로 시작하고 이전 조건을 섞지 않는다.
 조건 변경·해제·확대는 mode="refine"으로 바뀐 필드만 보내고 이전 조건을 반복하지 않는다.
+refine과 within_results에서는 기존 맞춤 추천을 유지하도록 use_profile을 생략한다. 일반 검색으로 바꾸려 할 때만 false를 보낸다.
 직전 결과가 없고 전체에서 다시 조회하자는 질문에 동의하면 mode="refine"으로 기존 조건을 유지한다.
 예: '경기도까지 포함해줘' → search_jobs({"mode":"refine","add_locations":["경기"]})
 '부산으로 바꿔줘' → search_jobs({"mode":"refine","filters":{"location":"부산"}})
@@ -294,6 +301,7 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
     if delegate_actions and name in ("analyze_skills", "build_roadmap"):
         return dict(make_reply("ok", ""), action="analyze" if name == "analyze_skills" else "roadmap")
     if name == "search_jobs":
+        check_search_request(args, message)
         args = merge_search(args, previous, ids)
         if args is None:
             return make_reply("ok", "이어갈 공고 목록이 없어요. 희망 조건을 알려 주시면 새로 찾을게요.")
@@ -313,6 +321,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
             learning.clean_study_terms(args)
         changes = args.pop("profile_update", {})
         personal = args.pop("use_profile") or personal_request or bool(changes)
+        # 프로필에서 추가한 기술·자격증은 다음 검색 때 최신 프로필로 다시 구성한다.
+        user_query = args["query"]
         if personal:
             remember(profile, changes, message)
             args = personalized_search(args, profile, changes)
@@ -351,7 +361,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         if scope:
             reply["answer"] += "\n\n" + scope
     if name == "search_jobs" and reply["status"] in ("ok", "no_data"):
-        reply["search_context"] = search_snapshot(args, reply["sources"])
+        context_args = dict(args, query=user_query, use_profile=personal)
+        reply["search_context"] = search_snapshot(context_args, reply["sources"])
     if name == "search_jobs" and reply["sources"] and args.get("filters", {}).get("career"):
         reply["search_career"] = args["filters"]["career"]
     if personal:

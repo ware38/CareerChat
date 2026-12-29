@@ -61,6 +61,13 @@ ELIGIBILITY = re.compile(
 )
 FRAGMENT = re.compile(r"(?:기본|기초|관련|전문)?\s*(?:지식|경험|역량|이해도?)\s*(?:보유|필수|우대|필요)?[.]?")
 TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|학습|수업|업무\s*보조|참여|참관")
+# 수강 자체를 부정한 경우와 수강 후 실무 경험이 없다고 밝힌 경우를 구분한다.
+NO_TRAINING = re.compile(
+    r"(?<![가-힣])미\s*(?:수강|수료|이수)|"
+    r"(?:강의|강좌|수강|교육|학습|수업|수료|이수|부트캠프)(?:을|를|은|는)?\s*"
+    r"(?:(?:경험|이력|한\s*적)?\s*(?:이|은|도)?\s*(?:없|전무)|신청|"
+    r"(?:안|못)(?:\s|해|했|함|$)|하지|할|하려|하고\s*싶)"
+)
 ACTION = re.compile(r"구현|개발|설계|구축|작성|분석|배포|운영|관리|제작|실습|수행|사용|활용|구성|적용|연동|처리")
 ABSENT = re.compile(r"(?:경험|학습|수강|사용|활용|해\s*본\s*적)\s*(?:이|은|도)?\s*(?:없|전무)|안\s*해봤")
 UNCERTAIN = re.compile(
@@ -161,7 +168,7 @@ def _points(text, projects, certificates):
             if best[0] is None or points > best[0]:
                 best = (points, reason)
             continue
-        if re.search(r"희망|예정|계획|미수료|수강하지|수강한 적 없|수료하지|해보고 싶|수강 안|수강 못|실습을? 안", entry):
+        if re.search(r"희망|예정|계획|해보고 싶|실습을? 안", entry):
             continue
         if ABSENT.search(entry) and not TRAINING.search(entry):
             if best[0] is None:
@@ -234,7 +241,6 @@ def _knowledge(text, profile, projects, held):
                 best = score, f"{name} · {code} 지식 인정"
         if best[0] < 50 and any(
             TRAINING.search(p) and not UNCERTAIN.search(p)
-            and not re.search(r"수강 안|수강하지|안 했|수강 못|수강할|수강하려|수강하고 싶", p)
             and code in actual.skills for p, actual in projects
         ):
             best = 50, f"{code} 관련 교육"
@@ -267,7 +273,8 @@ def assess_fit(checks, profile):
     projects = list(_tasks(profile.get("projects", [])))
     projects.extend(_clean(v) for v in profile.get("skills", [])
                     if TRAINING.search(v) or ABSENT.search(v) or "인턴" in v)
-    projects = [(entry, parse(entry)) for entry in projects]
+    # 수행 평가와 지식 보정이 동일한 교육 근거를 사용한다.
+    projects = [(entry, parse(entry)) for entry in projects if not NO_TRAINING.search(entry)]
     certificates = {"".join(v.casefold().split()) for v in profile.get("certificates", [])}
     certificates.update(certificate_key(v) for v in profile.get("certificates", []))
     items = []

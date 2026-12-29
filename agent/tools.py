@@ -115,7 +115,7 @@ def tool_args(call):
         args["query"] = query.replace(areas[0], "").strip()
     if call.name == "search_jobs":
         if args["mode"] != "new":
-            for field in ("query", "top_k"):
+            for field in ("query", "top_k", "use_profile"):
                 if field not in parsed.model_fields_set:
                     args.pop(field, None)
         exact = args.get("certificates", []) + args.get("skills", [])

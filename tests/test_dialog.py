@@ -1,8 +1,10 @@
 """API 키 없이 실행: python -m unittest tests.test_dialog -v"""
 import unittest
 from contextlib import redirect_stdout
+from functools import partial
 from io import StringIO
 
+from agent.analysis import ASK_CAREER, analyze_skills as analyze_job
 from agent.dialog import Dialog, notice, picked_number
 from frontend.sample_backend import analyze_skills, chat
 
@@ -22,8 +24,49 @@ class DialogTest(unittest.TestCase):
         self.dialog = Dialog(chat, analyze, roadmap)
 
     def test_순서_읽기(self):
-        cases = {"두 번째 공고는?": 2, "첫번째": 1, "3번 공고": 3, "2번째": 2, "SQL 3번 틀렸어": None, "안녕": None}
+        cases = {"두 번째 공고는?": 2, "첫번째": 1, "3번 공고": 3, "2번째": 2,
+                 "2번": 2, "2번으로 바꿔줘": 2, "2번 지원 조건 분석해줘": 2, "2번 분석": 2,
+                 "2번 로드맵": 2, "SQL 3번 틀렸어": None, "면접은 3번": None, "안녕": None}
         self.assertEqual({k: picked_number(k) for k in cases}, cases)
+
+    def test_다른_번호의_분석을_요청하면_이전_공고를_쓰지_않는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("1번 공고", action="analyze")
+        self.dialog.chat = lambda *_: dict(notice("", "ok"), action="analyze")
+        self.dialog.ask("2번 지원 조건 분석해줘")
+        for invalid in ("0번 공고", "4번 분석", "100번"):
+            self.assertIn("3개", self.dialog.ask(invalid)["reply"]["answer"])
+        self.assertEqual(self.calls, [(101, []), (201, [])])
+
+    def test_대화_복원_후_전형에_답하면_원래_요청을_재개한다(self):
+        from frontend.history import empty, restore, snapshot
+
+        job = dict(posting_job_id=201, role="개발자", requirements=[
+            dict(kind="required", name="SQL", evidence="SQL 필수", applies_to="신입"),
+            dict(kind="required", name="Java", evidence="Java 필수", applies_to="경력"),
+        ])
+        for action, answer, expected in [("analyze", "경력입니다", "Java"), ("roadmap", "신입", "SQL")]:
+            with self.subTest(action=action):
+                d = Dialog(chat, partial(analyze_job, job=job, include_fit=True), roadmap)
+                d.ask("공고 추천해줘")
+                self.assertEqual(d.ask("2번", action=action)["reply"]["answer"], ASK_CAREER)
+                book = empty()
+                snapshot(book, d)
+                restore(d, book)
+                turn = d.ask(answer)
+                self.assertEqual(turn["reply"]["sources"][0]["posting_job_id"], 201)
+                self.assertEqual([c["name"] for c in turn["reply"]["checks"]], [expected])
+                self.assertEqual(turn["plan"] is not None, action == "roadmap")
+                self.assertEqual(d.profile["career"], answer[:2])
+
+    def test_전형_대신_새_질문을_하면_이전_요청을_재개하지_않는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.analyze = lambda *_: notice(ASK_CAREER, "ok")
+        self.dialog.ask("1번 공고", action="roadmap")
+        self.dialog.ask("신입 공고 다시 추천해줘")
+        self.assertIsNone(self.dialog.job_id)
+        self.assertIsNone(self.dialog.profile["career"])
+        self.assertIsNone(self.dialog.ask("신입")["plan"])
 
     def test_추천에서_분석과_로드맵까지_이어진다(self):
         self.dialog.ask("신입 공고 추천해줘")

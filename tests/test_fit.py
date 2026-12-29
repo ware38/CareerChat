@@ -41,6 +41,21 @@ class FitTest(unittest.TestCase):
                 fit = assess_fit([item("Java 경험")], {"projects": [description]})
                 self.assertEqual(fit.items[0].points, expected)
 
+    def test_denied_or_planned_training_is_not_knowledge(self):
+        for entry in ("Java 학습 경험 없음", "Java 강의 미수강", "Java 교육을 수강하려고 합니다",
+                      "Java 교육 신청만", "Java 강의 수강 예정", "Java 강의를 듣지 않았습니다",
+                      "Java 수강 안함", "Java 수강 못함"):
+            for field in ("skills", "projects"):
+                with self.subTest(entry=entry, field=field):
+                    fit = assess_fit([item("Java 개발 경험")], {field: [entry]})
+                    self.assertEqual(fit.rate, 0)
+        for entry in ("Java 수업을 수강했지만 실무 경험 없음", "Java 강의 수강, 개발 경험 없음", "Java 강의를 이미 수강했어요"):
+            with self.subTest(entry=entry):
+                fit = assess_fit([item("Java 개발 경험")], {"projects": [entry]})
+                self.assertEqual(fit.rate, .5)
+        fit = assess_fit([item("Java 개발 경험")], {"projects": ["Java 강의 미수강", "Java로 API 개발"]})
+        self.assertEqual(fit.rate, 1)
+
     def test_confirmed_average_and_one_vote_per_competency(self):
         checks = [item("SQL"), item("Git"), item("Java"), item("Linux"), item("Excel")]
         profile = {"projects": ["SQL 강의 수강", "SQL 부트캠프 수료", "Git 활용 경험",
@@ -156,3 +171,21 @@ class FitTest(unittest.TestCase):
         self.assertEqual(assess_fit([item("SQL Server 활용")], profile).rate, 0)
         self.assertEqual(assess_fit([item("SQL 활용")], profile).rate, 1)
         self.assertEqual(assess_fit([item("SQL 프로젝트 경험")], profile).rate, 0)
+
+    def test_paired_sql_certificate_titles_in_job_requirements(self):
+        for evidence, held, expected in [
+            ("SQLD (SQL 개발자) 보유", "SQLD", True),
+            ("SQLP(SQL전문가) 자격증 필수", "SQLP", True),
+            ("SQLD (SQL 개발자) 보유", "SQLP", False),
+            ("SQLD (경력 2년) 보유", "SQLD", False),
+        ]:
+            with self.subTest(evidence=evidence, held=held):
+                req = dict(kind="required", name=evidence, evidence=evidence, applies_to="공통")
+                job = dict(role="DBA", posting_job_id=42, requirements=[req])
+                profile = {"certificates": [held], "_cert_scores": {}}
+                reply = analyze_skills(42, profile, job=job, include_fit=True)
+                self.assertEqual(reply["checks"][0]["result"], "met" if expected else "unknown")
+                if expected:
+                    self.assertEqual(reply["fit"]["rate"], 1)
+                else:
+                    self.assertIn(reply["fit"]["rate"], (0, None))

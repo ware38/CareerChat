@@ -12,8 +12,13 @@ ORDER = {"첫": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
 
 
 def picked_number(message):
-    """'두 번째 공고', '2번 공고' → 2. 순서를 말하지 않았으면 None."""
-    found = re.search(r"(첫|두|세|네|다섯)\s*번째|(?<!\d)(\d{1,2})\s*번(?:째|\s*공고)", message)
+    """번호만 답하거나 공고를 지칭할 때만 선택한다. 'SQL 3번 틀렸어'는 횟수다."""
+    short = re.fullmatch(r"\s*(-?\d+)\s*번(?:이요|요|으로)?[.!?]?\s*", message)
+    if short:
+        return int(short[1])
+    found = re.search(
+        r"(첫|두|세|네|다섯)\s*번째|(?<!\d)(-?\d+)\s*번\s*"
+        r"(?:째|공고|지원|분석|로드맵|준비|조건|선택|으로\s*(?:바꿔|변경))", message)
     if not found:
         return None
     return ORDER[found[1]] if found[1] else int(found[2])
@@ -58,12 +63,19 @@ class Dialog:
 
     def _answer(self, message, turn, action):
         number = picked_number(message)
-        if number:
+        if number is not None:
             if not self.jobs:
                 return notice("먼저 공고를 추천받아 주세요. 예: 서울에서 일할 신입 공고를 찾아줘")
             if not 1 <= number <= len(self.jobs):
                 return notice(f"지금 목록에는 공고가 {len(self.jobs)}개 있어요. 그 안에서 골라 주세요.")
             self.job_id = self.jobs[number - 1]["posting_job_id"]
+        # 직전 질문에 대한 짧은 전형 답만 처리한다. 다른 요청은 평소처럼 챗봇에 넘긴다.
+        if not action and self.turns and self.turns[-1].get("awaiting_career"):
+            track = re.fullmatch(r"(신입|경력)(?:직)?(?:전형)?(?:으로요?|이야|입니다|이요|이에요|요)?[.!]?",
+                                 "".join(message.split()))
+            if track:
+                self.profile["career"] = track[1]
+                action = self.turns[-1]["awaiting_career"]
         if not action:
             reply = self.chat(message, self.profile, self.job_id)
             action = reply.pop("action", None)
@@ -81,6 +93,11 @@ class Dialog:
             profile = dict(profile, career=self.search_career)
         analysis = self.analyze(self.job_id, profile)
         reply = {k: v for k, v in analysis.items() if k != "fit"}
+        if analysis["status"] == "ok" and not analysis["checks"]:
+            from agent.analysis import ASK_CAREER
+            if analysis["answer"] == ASK_CAREER:
+                # 대화 기록을 다시 열어도 공고 번호와 함께 요청을 복원한다.
+                turn["awaiting_career"] = action
         if action == "analyze" or analysis["status"] != "ok" or not analysis["checks"]:
             return reply
         turn["analysis"] = analysis

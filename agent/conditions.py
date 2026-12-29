@@ -13,6 +13,8 @@ def certificate_requirement(text):
     """이름 하나의 보유 조건만 처리한다. 복합 문장의 일부를 자격증으로 대체하지 않는다."""
     title = "".join(text.casefold().strip().lstrip("·ㆍ•* -").rstrip(".").split())
     title = re.sub(r"(?:자격증|자격|보유자?|소지자?|필수|우대|\(필수\))+$", "", title)
+    # 공고의 공식 병기명만 축약한다. 괄호 안에 붙은 다른 지원 조건은 보존한다.
+    title = {"sqld(sql개발자)": "sqld", "sqlp(sql전문가)": "sqlp"}.get(title, title)
     return title if CERTIFICATE.fullmatch(title) else None
 
 
