@@ -1,0 +1,128 @@
+{
+  "설명": "공단 MCP에 일정이 없는 연도만 채운다. 고용노동부 공고 제2026-518호 전체 PDF와 대조했다(2026-12-27).",
+  "verified": true,
+  "source_url": "https://www.moel.go.kr/news/notice/noticeView.do?bbs_seq=20261100752",
+  "certificates": {
+    "정보처리기사": {
+      "exam_code": "1320",
+      "근거": "8쪽 일정, 19~20쪽 시행 회차",
+      "rounds": [
+        {
+          "registration_start": "2027-01-18",
+          "registration_end": "2027-01-21",
+          "exam_date": "2027-02-12"
+        },
+        {
+          "registration_start": "2027-04-12",
+          "registration_end": "2027-04-15",
+          "exam_date": "2027-05-07"
+        },
+        {
+          "registration_start": "2027-07-20",
+          "registration_end": "2027-07-23",
+          "exam_date": "2027-08-13"
+        }
+      ]
+    },
+    "정보처리산업기사": {
+      "exam_code": null,
+      "근거": "8쪽 일정, 19~20쪽 시행 회차",
+      "rounds": [
+        {
+          "registration_start": "2027-01-18",
+          "registration_end": "2027-01-21",
+          "exam_date": "2027-02-12"
+        },
+        {
+          "registration_start": "2027-04-12",
+          "registration_end": "2027-04-15",
+          "exam_date": "2027-05-07"
+        },
+        {
+          "registration_start": "2027-07-20",
+          "registration_end": "2027-07-23",
+          "exam_date": "2027-08-13"
+        }
+      ]
+    },
+    "산업안전기사": {
+      "exam_code": null,
+      "근거": "8쪽 일정, 19~20쪽 시행 회차",
+      "rounds": [
+        {
+          "registration_start": "2027-01-18",
+          "registration_end": "2027-01-21",
+          "exam_date": "2027-02-12"
+        },
+        {
+          "registration_start": "2027-04-12",
+          "registration_end": "2027-04-15",
+          "exam_date": "2027-05-07"
+        },
+        {
+          "registration_start": "2027-07-20",
+          "registration_end": "2027-07-23",
+          "exam_date": "2027-08-13"
+        }
+      ]
+    },
+    "품질경영기사": {
+      "exam_code": null,
+      "근거": "8쪽 일정, 19~20쪽 시행 회차",
+      "rounds": [
+        {
+          "registration_start": "2027-01-18",
+          "registration_end": "2027-01-21",
+          "exam_date": "2027-02-12"
+        },
+        {
+          "registration_start": "2027-04-12",
+          "registration_end": "2027-04-15",
+          "exam_date": "2027-05-07"
+        },
+        {
+          "registration_start": "2027-07-20",
+          "registration_end": "2027-07-23",
+          "exam_date": "2027-08-13"
+        }
+      ]
+    },
+    "정보보안기사": {
+      "exam_code": null,
+      "근거": "60쪽 일정, 62쪽 시행 회차",
+      "rounds": [
+        {
+          "registration_start": "2027-01-25",
+          "registration_end": "2027-01-28",
+          "exam_date": "2027-02-10"
+        },
+        {
+          "registration_start": "2027-05-10",
+          "registration_end": "2027-05-14",
+          "exam_date": "2027-05-24"
+        },
+        {
+          "registration_start": "2027-08-30",
+          "registration_end": "2027-09-02",
+          "exam_date": "2027-09-13"
+        }
+      ]
+    },
+    "빅데이터분석기사": {
+      "exam_code": null,
+      "근거": "70쪽",
+      "rounds": [
+        {
+          "registration_start": "2027-03-08",
+          "registration_end": "2027-03-12",
+          "exam_date": "2027-04-10"
+        },
+        {
+          "registration_start": "2027-08-02",
+          "registration_end": "2027-08-06",
+          "exam_date": "2027-09-04"
+        }
+      ]
+    }
+  }
+}

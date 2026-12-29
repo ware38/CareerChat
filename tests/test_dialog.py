@@ -1,0 +1,108 @@
+"""API 키 없이 실행: python -m unittest tests.test_dialog -v"""
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+
+from frontend.dialog import Dialog, notice, picked_number
+from frontend.sample_backend import analyze_skills, chat
+
+
+def roadmap(analysis, profile):
+    return dict(status=analysis["status"], answer="계획", steps=[], certificates=[])
+
+
+class DialogTest(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+
+        def analyze(job_id, profile):
+            self.calls.append((job_id, list(profile["skills"])))
+            return analyze_skills(job_id, profile)
+
+        self.dialog = Dialog(chat, analyze, roadmap)
+
+    def test_순서_읽기(self):
+        cases = {"두 번째 공고는?": 2, "첫번째": 1, "3번 공고": 3, "2번째": 2, "SQL 3번 틀렸어": None, "안녕": None}
+        self.assertEqual({k: picked_number(k) for k in cases}, cases)
+
+    def test_추천에서_분석과_로드맵까지_이어진다(self):
+        self.dialog.ask("신입 공고 추천해줘")
+        turn = self.dialog.ask("두 번째 공고에서 내가 충족하는 조건은 뭐야?")
+        self.assertEqual(turn["reply"]["sources"][0]["posting_job_id"], 201)
+        turn = self.dialog.ask("그럼 뭘 먼저 준비해야 해? 자격증 일정도 알려줘")
+        self.assertEqual((self.calls, turn["plan"]["answer"]), ([(201, [])], "계획"))
+
+    def test_좁힌_목록의_두_번째를_가리킨다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("부산으로 좁혀줘")
+        self.assertIn("1개", self.dialog.ask("두 번째는?")["reply"]["answer"])
+        self.dialog.ask("첫 번째는 뭘 준비해야 해?")
+        self.assertEqual(self.calls, [(301, [])])
+
+    def test_프로필을_바꾸면_다시_분석한다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("첫 번째 공고 준비는?")
+        self.dialog.profile = dict(self.dialog.profile, skills=["SQL"])
+        self.dialog.ask("뭐부터 준비할까?")
+        self.assertEqual(self.calls, [(101, []), (101, ["SQL"])])
+
+    def test_새로_찾으면_이전_선택을_지운다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("첫 번째 조건은?")
+        self.dialog.ask("다른 공고 찾아줘")
+        self.assertIsNone(self.dialog.job_id)
+        self.assertEqual(self.dialog.ask("뭐부터 준비할까?")["reply"]["status"], "no_data")
+
+    def test_선택한_뒤_새_목록이_나오면_그_목록에서_고른다(self):
+        """'보여줘'처럼 찾는 말로 알아듣지 못한 질문에도 B가 새 목록을 줄 수 있다."""
+        def fake(message, profile, job_id=None):
+            return chat("부산", profile) if "보여줘" in message else chat(message, profile, job_id)
+        dialog = Dialog(fake, analyze_skills, roadmap)
+        dialog.ask("공고 추천해줘")
+        dialog.ask("두 번째 조건은?")
+        dialog.ask("부산 공고 보여줘")
+        self.assertEqual(dialog.ask("첫 번째 조건은?")["reply"]["sources"][0]["posting_job_id"], 301)
+
+    def test_목록이_없는_답변은_추천_목록을_지우지_않는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.chat = lambda *_: notice("프로필에 반영했어요.", "ok")
+        self.dialog.ask("나 SQL 할 줄 알아")
+        self.assertEqual(len(self.dialog.jobs), 3)
+
+    def test_상담_중에는_B가_답을_받는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("첫 번째 조건은?")
+        self.dialog.profile["_learning"] = {"stage": "check"}
+        self.dialog.ask("준비한 적 없어요")
+        self.assertEqual(self.calls, [])
+
+    def test_전형을_되물으면_로드맵_대신_그_질문을_보여준다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.analyze = lambda *_: notice("신입과 경력 중 어느 전형인가요?", "ok")
+        turn = self.dialog.ask("첫 번째는 뭘 준비해야 해?")
+        self.assertEqual((turn["reply"]["answer"], turn["plan"]), ("신입과 경력 중 어느 전형인가요?", None))
+
+    def test_새_대화는_모두_지운다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.profile = dict(self.dialog.profile, skills=["SQL"])
+        self.dialog.reset()
+        self.assertEqual((self.dialog.jobs, self.dialog.job_id, self.dialog.turns, self.dialog.profile["skills"]),
+                         ([], None, [], []))
+
+    def test_장애마다_안내가_다르고_비밀값을_숨긴다(self):
+        answers = set()
+        for module in ("psycopg.errors", "openai", "builtins"):
+            error = type("Broken", (Exception,), {"__module__": module})("password=secret")
+
+            def broken(*_, error=error):
+                raise error
+            with redirect_stdout(StringIO()) as log:
+                reply = Dialog(broken, broken, roadmap).ask("공고 추천해줘")["reply"]
+            self.assertEqual(reply["status"], "error")
+            self.assertNotIn("secret", reply["answer"] + log.getvalue())
+            answers.add(reply["answer"])
+        self.assertEqual(len(answers), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
