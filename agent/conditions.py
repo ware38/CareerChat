@@ -1,7 +1,7 @@
-"""추출과 분석에서 함께 쓰는 공고의 단순 경력·무관 표기 해석."""
+"""공고의 적용 전형과 자격 조건을 해석한다. 원문 요건 하나는 한 번만 판정한다."""
 import re
 
-from rag.profile import CERTIFICATE
+from rag.profile import CERTIFICATE, skill_key
 
 
 def certificate_key(name):
@@ -21,16 +21,22 @@ def certificate_requirement(text):
 def unrestricted(text):
     """'경력 무관'은 제한이 없다. '학력 무관, 학사 우대'처럼 다른 조건도 있으면 보존한다."""
     text = re.sub(r"\s+", "", text)
-    return bool(re.fullmatch(r"(?:학력[:：]?(?:학력)?|경력[:：]?(?:경력)?)무관[.]?", text))
+    return bool(re.fullmatch(
+        r"(?:학력[:：]?(?:학력)?무관|경력[:：]?(?:경력)?무관(?:\(신입(?:지원)?가능\))?)[.]?", text
+    ))
 
 
 def year_bounds(text):
     """전체가 일반 경력 조건인 문구만 인정한다. 'DB 운영 경험 3년'은 별도 확인한다."""
     text = re.sub(r"\s+", "", text).lstrip("*ㆍ•-").rstrip(".").removesuffix("필수")
-    text = re.sub(r"^(?:경력[:：])?(?:신입(?:·|/|또는))?(?:경력)?", "", text)
+    text = re.sub(r"^\(?필수\)?[:：]?", "", text).removesuffix("(필수)")
+    text = re.sub(r"^(?:경력[:：])?(?:신입(?:·|/|또는|및))?(?:경력)?", "", text)
     span = re.fullmatch(r"(\d+)년?(?:이상)?[~～∼–-](\d+)년(?:이하)?", text)
+    if not span:
+        span = re.fullmatch(r"(\d+)년이상(?:및)?(\d+)년이하", text)
     if span:
-        return int(span[1]), int(span[2])
+        low, high = int(span[1]), int(span[2])
+        return (low, high) if low <= high else None
     limit = re.fullmatch(r"(\d+)년(이상|이하|↑|↓)", text)
     if limit:
         years = int(limit[1])
@@ -57,3 +63,161 @@ def comparison_name(name, evidence):
         if not re.fullmatch(simple, text, re.IGNORECASE):
             return text
     return name
+
+
+# 공고 문구에 명시된 접속사만 해석한다. 쉼표로 나열된 자격증은 선택/동시 보유가 불명확하다.
+_CONNECTOR = re.compile(
+    r"\(|\)|(?<![a-z0-9])(?:and|or)(?![a-z0-9])|그리고|또는|혹은|이거나|및|[&|]", re.I
+)
+_AND = {"and", "및", "그리고", "&"}
+_TECH = re.compile(r"[a-z][a-z0-9.+#-]*(?: [a-z0-9.+#-]+)*", re.I)
+
+
+def _major_key(value):
+    # '전기공학'과 '전기공학과'는 같지만 '수학'이 '수학과'의 부분 문자열이라는 이유로 인정하지 않는다.
+    key = "".join(value.split()).casefold()
+    return key[:-1] if key.endswith("공학과") else key
+
+
+def _group(text):
+    """괄호 밖의 연결어만 분리하고, 모호한 혼합 문장은 면담에 남긴다."""
+    depth = start = 0
+    parts, operators = [], set()
+    for token in _CONNECTOR.finditer(text):
+        if token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+            if depth < 0:
+                return None, []
+        elif depth == 0:
+            parts.append(text[start:token.start()].strip())
+            operators.add("all" if token[0].casefold() in _AND else "any")
+            start = token.end()
+    parts.append(text[start:].strip())
+    if depth or len(operators) > 1 or not all(parts):
+        return None, []
+    if not operators and text.startswith("(") and text.endswith(")"):
+        return None, [text[1:-1].strip()]
+    return next(iter(operators), None), parts
+
+
+def _combine(items, operator):
+    """정보 누락은 실패가 아니다. OR은 한 건 충족, AND는 한 건 미충족이면 확정된다."""
+    results = [result for result, _ in items]
+    if not items:
+        return "unknown", ""
+    decisive, other = ("met", "unmet") if operator == "any" else ("unmet", "met")
+    if decisive in results:
+        return decisive, ""
+    if all(r == other for r in results):
+        return other, ""
+    joiner = " 또는 " if operator == "any" else " 및 "
+    return "unknown", joiner.join(label for status, label in items if status == "unknown")
+
+
+def _project_result(skill, action, projects):
+    """보유 기술 목록 대신 같은 수행 문장에서 기술과 작업을 확인한다."""
+    token = re.compile(r"(?<![a-z0-9])" + re.escape(skill) + r"(?![a-z0-9+#])", re.I)
+    for project in projects:
+        for part in re.split(r"[;\n]|(?:했지만|했으며|했고|하고)\s+", project):
+            if not token.search(part) or re.search(
+                r"예정|계획|수강|참관|보조|팀원|없|못했|않|안\s*했|관심|희망|준비 중|하고 싶|강의|교육만", part
+            ):
+                continue
+            if action in part or (action == "개발" and "구현" in part):
+                return "met", ""
+    return "unknown", f"{skill}로 {action}한 프로젝트나 업무 경험"
+
+
+def _expression(text, profile, field="skills", action=None):
+    op, parts = _group(text)
+    if not parts:
+        return "unknown", f"조건의 선택 또는 동시 적용 여부: {text}"
+    if op:
+        return _combine([_expression(part, profile, field, action) for part in parts], op)
+    if parts[0] != text:
+        return _expression(parts[0], profile, field, action)
+    cert = certificate_requirement(text)
+    if field == "certificates" or cert:
+        title = re.sub(r"\s*(?:자격증|자격|보유자?|소지자?)+$", "", text)
+        key = cert or "".join(title.split()).casefold()
+        if key and any(certificate_key(c) == key for c in profile.get("certificates", [])):
+            return "met", ""
+        return "unknown", f"{title} 자격증 보유 여부"
+    if field == "major":
+        actual = profile.get("major")
+        if isinstance(actual, str) and actual.strip() and _major_key(actual) == _major_key(text):
+            return "met", ""
+        return "unknown", f"{text} 전공 여부"
+    if not _TECH.fullmatch(skill_key(text)):
+        return "unknown", text
+    if action:
+        return _project_result(text, action, profile.get("projects", []))
+    if any(skill_key(v) == skill_key(text) for v in profile.get("skills", [])):
+        return "met", ""
+    return "unknown", f"{text} 사용 가능 여부"
+
+
+def compare_qualification(evidence, profile, *, check_years=None):
+    """지원 자격의 명확한 표현만 판정한다. 원문과 판정 항목 수는 그대로 유지한다."""
+    text = " ".join(evidence.split()).lstrip("·ㆍ•* -").rstrip(".")
+    text = re.sub(r"\s*(?:필수|우대)$", "", text).strip()
+    bounds = year_bounds(text)
+    if bounds:
+        if check_years is None:
+            return "unknown", "지원 전형과 실제 경력 연수"
+        return check_years(bounds)
+    if re.search(r"\d+\s*(?:년|개월)", text):
+        op, parts = _group(text)
+        # '경력 3년 이상 및 Java'만 분리한다. 'Java 또는 Python 경력 3년'은
+        # 뒤의 연수가 어디까지 적용되는지 불분명하므로 기술 하나로 판정하지 않는다.
+        if op and any(year_bounds(part) for part in parts):
+            return _combine([compare_qualification(part, profile, check_years=check_years)
+                             for part in parts], op)
+        return "unknown", f"총경력과 구분해 해당 업무의 실제 기간 확인: {text}"
+    # 괄호를 제거하기 전 공식 자격명과 괄호 안의 별도 조건을 구별한다.
+    if certificate_requirement(text):
+        return _expression(text, profile, "certificates")
+    if "전공" in text and "자격증" in text:
+        op, parts = _group(text)
+        if op:
+            items = [compare_qualification(part, profile, check_years=check_years) for part in parts]
+            return _combine(items, op)
+        return "unknown", f"전공과 자격증의 적용 범위 확인: {text}"
+    major = re.fullmatch(r"(?:전공|전공학과)\s*[:：]\s*(.+)", text)
+    if major:
+        choices = [s.strip() for s in major[1].split(",") if s.strip()]
+        if choices:
+            return _combine([_expression(s, profile, "major") for s in choices], "any")
+    if re.search(r"자격증|자격\s*[:：]|소지자", text):
+        # '기사 및 업무 관련 자격증'은 첫 자격증만으로 전체를 충족시킬 수 없다.
+        titles = re.sub(r"^자격증?\s*[:：]\s*", "", text)
+        titles = re.sub(r"\s*(?:자격증\s*)?(?:소지|보유)자?$", "", titles)
+        if "," in titles and "또는" not in titles and "등" not in titles:
+            return "unknown", f"{titles} 중 필요한 자격증의 범위와 보유 여부"
+        examples = re.search(r"\(([^()]+)\s*등\)", titles)
+        if examples:
+            titles = examples[1]
+        titles = re.sub(r"\s+등\s+(?:[^,]*자격증|관련)$", "", titles)
+        options = re.split(r"[,·ㆍ]", titles) if examples or " 등 " in text else [titles]
+        return _combine([_expression(t.strip(), profile, "certificates") for t in options], "any")
+    if "전공" in text:
+        listed = re.fullmatch(r"(.+?)\s*전공자?", text)
+        if listed and "관련" not in text:
+            return _expression(listed[1].strip(), profile, "major")
+        return "unknown", f"전공 또는 공고의 대체 조건 확인: {text}"
+    if re.search(r"경험|프로젝트|실무", text):
+        work = re.fullmatch(
+            r"(.+?)(?:을|를)?\s*(?:활용한|이용한|기반의?)?\s*"
+            r"(개발|구현|설계|운영|프로젝트)\s*경험(?:자|이 있는 분)?", text
+        )
+        if work:
+            return _expression(work[1].strip(), profile, action=work[2])
+        return "unknown", f"본인이 직접 수행한 업무나 결과물 확인: {text}"
+    text = re.sub(r"(?:을|를)?\s*(?:등\s+데이터\s+활용\s+가능자|사용|활용|가능자?|보유)$", "", text)
+    options = re.fullmatch(r"(.+?)\s*중\s*(?:하나|택\s*1|1개|1가지)(?:\s*이상)?", text)
+    if options:
+        choices = re.split(r"[,/·ㆍ]", options[1])
+        return _combine([_expression(option.strip(), profile) for option in choices], "any")
+    return _expression(text.strip(), profile)

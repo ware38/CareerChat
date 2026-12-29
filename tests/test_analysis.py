@@ -198,6 +198,124 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(reply["sources"], [])
         self.assertEqual(reply["checks"], [])
 
+    def test_group_is_one_v3_item_and_reports_only_missing_branch(self):
+        proof = "SQL 및 (Java 또는 Python)"
+        self.job["requirements"] = [requirement(proof), requirement("Excel", "preferred")]
+        profile = {"skills": ["SQL", "Excel"]}
+        reply = analyze_skills(101, profile)
+        self.assertEqual([c["result"] for c in reply["checks"]], ["unknown", "met"])
+        self.assertIn("필수 · 추가 확인: Java 사용 가능 여부 또는 Python 사용 가능 여부", reply["answer"])
+        self.assertEqual(required_match_rate(reply["checks"]), 0)
+        profile["skills"].append("python")
+        reply = analyze_skills(101, profile)
+        self.assertEqual(required_match_rate(reply["checks"]), 1)
+        self.assertEqual(len(reply["checks"]), 2)
+        self.assertEqual(reply["checks"][0]["evidence"], proof + " 필수")
+        self.assertNotIn("필수 · 추가 확인", reply["answer"])
+
+    def test_operators_and_incomplete_profile(self):
+        for text, skills, expected in [
+            ("SQL 및 Excel", ["SQL"], "unknown"),
+            ("SQL 및 Excel", ["SQL", "Excel"], "met"),
+            ("SQL 및 Excel 등 데이터 활용 가능자", ["SQL", "엑셀"], "met"),
+            ("Python 또는 Java", ["Java"], "met"),
+            ("Java OR SQL", ["JavaScript", "SQLD"], "unknown"),
+            ("(Java OR Python) AND (SQL OR R)", ["Python", "R"], "met"),
+            ("Java 또는 Python 및 SQL", ["Java"], "unknown"),
+            ("SQL, R, Python 중 1개 이상", ["R"], "met"),
+            ("SQL, R, Python 중 2개 이상", ["SQL"], "unknown"),
+            ("Java 및 (SQL 또는 Python)", ["SQL", "Python"], "unknown"),
+            ("SQL 및 (Python 또는 Java", ["SQL", "Python"], "unknown"),
+        ]:
+            with self.subTest(text=text, skills=skills):
+                self.job["requirements"] = [requirement(text)]
+                reply = analyze_skills(101, {"skills": skills})
+                self.assertEqual(reply["checks"][0]["result"], expected)
+
+    def test_project_needs_the_right_technology_and_work(self):
+        self.job["requirements"] = [requirement("Python 또는 Java를 활용한 개발 경험")]
+        for project, expected in [
+            ("JavaScript로 결제 API 개발", "unknown"),
+            ("Java 수강 후 Python 공부 예정", "unknown"),
+            ("Java 개발 경험이 없음", "unknown"),
+            ("Java를 공부했고 다른 도구로 웹 서비스 개발", "unknown"),
+            ("Python으로 주문 시스템 개발", "met"),
+            ("Java 결제 모듈 구현", "met"),
+        ]:
+            with self.subTest(project=project):
+                reply = analyze_skills(101, {"skills": ["Python"], "projects": [project]})
+                self.assertEqual(reply["checks"][0]["result"], expected)
+
+    def test_major_and_certificate_options_do_not_share_fields(self):
+        reqs = ["전공 : 전기공학과, 전기전자공학과", "정보처리기사·SQLD 등 관련 자격증 보유자",
+                "SQLD 및 정보처리기사 자격증 보유", "자격증 : CCNA, CCNP, CCIE",
+                "자격증 : 정보처리기사 및 업무 관련 자격증"]
+        self.job["requirements"] = [requirement(s, "preferred") for s in reqs]
+        profile = {"major": "전기공학", "certificates": ["sqld", "CCNA"], "skills": ["정보처리기사"]}
+        first = analyze_skills(101, profile)
+        self.assertEqual([c["result"] for c in first["checks"]], ["met", "met", "unknown", "unknown", "unknown"])
+        self.assertIn("우대 · 추가 확인", first["answer"])
+        self.assertIsNone(required_match_rate(first["checks"]))
+        profile.update(major="전기", certificates=["SQLD", "정보처리 기사"])
+        later = analyze_skills(101, profile)
+        self.assertEqual([c["result"] for c in later["checks"]], ["unknown", "met", "met", "unknown", "unknown"])
+
+    def test_major_or_certificate_and_major_plus_certificate(self):
+        self.job["requirements"] = [
+            requirement("전공: 물류학과 또는 물류관리사 자격증 보유자"),
+            requirement("전공: 물류학과 및 물류관리사 자격증 보유자", "preferred"),
+        ]
+        for major, certs, expected in [
+            ("물류학과", [], ["met", "unknown"]),
+            ("경영학과", ["물류관리사"], ["met", "unknown"]),
+            ("물류학과", ["물류관리사"], ["met", "met"]),
+            ("경영학과", [], ["unknown", "unknown"]),
+        ]:
+            with self.subTest(major=major, certs=certs):
+                reply = analyze_skills(101, {"major": major, "certificates": certs})
+                self.assertEqual([c["result"] for c in reply["checks"]], expected)
+
+    def test_year_evidence_and_position_range_must_agree(self):
+        self.job.update(experienced_min_years=2, experienced_max_years=5)
+        self.job["requirements"] = [requirement("경력 : 2년 이상 5년 이하"),
+                                    requirement("DB 운영 경력 2년 이상", "preferred")]
+        for years, expected in [(1, "unmet"), (2, "met"), (5, "met"), (5.5, "unmet"), (None, "unknown")]:
+            with self.subTest(years=years):
+                reply = analyze_skills(101, {"career": "경력", "experience_years": years})
+                self.assertEqual([c["result"] for c in reply["checks"]], [expected, "unknown"])
+                self.assertIn("총경력과 구분", reply["answer"])
+        self.job["experienced_min_years"] = 3
+        reply = analyze_skills(101, {"career": "경력", "experience_years": 4})
+        self.assertEqual(reply["checks"][0]["result"], "unknown")
+        self.assertIn("원문", reply["answer"])
+
+    def test_year_bound_and_technology_are_one_requirement(self):
+        self.job.update(career="경력", experienced_min_years=3)
+        self.job["requirements"] = [requirement("경력 3년 이상 및 (Java 또는 Python)")]
+        for years, skills, expected in [
+            (2, [], "unmet"), (3, [], "unknown"), (4, ["Java"], "met"),
+            (4, ["Python"], "met"), (4, ["JavaScript"], "unknown"),
+        ]:
+            with self.subTest(years=years, skills=skills):
+                reply = analyze_skills(101, {"career": "경력", "experience_years": years, "skills": skills})
+                self.assertEqual([c["result"] for c in reply["checks"]], [expected])
+
+    def test_confirmation_stays_with_same_job_track_and_original_text(self):
+        req = requirement("SQL 및 Excel")
+        self.job["requirements"] = [req]
+        profile = {"skills": ["SQL"], "career": "경력"}
+        reply = analyze_skills(101, profile)
+        answer = dict(reply["checks"][0], result="unmet")
+        profile["_learning"] = {"job_id": 101, "career": "경력", "answers": [answer]}
+        confirmed = analyze_skills(101, profile)
+        self.assertEqual(confirmed["checks"][0]["result"], "unmet")
+        self.assertNotIn("추가 확인", confirmed["answer"])
+        for job_id, career in ((102, "경력"), (101, "신입")):
+            other = analyze_skills(job_id, dict(profile, career=career))
+            self.assertEqual(other["checks"][0]["result"], "unknown")
+        req["evidence"] = "SQL 및 Python 필수"
+        self.assertEqual(analyze_skills(101, profile)["checks"][0]["result"], "unknown")
+
     def test_invalid_input(self):
         for job_id, profile in [(True, {}), ("101", {}), (101, None), (101, {"skills": "SQL"})]:
             self.assertEqual(analyze_skills(job_id, profile)["status"], "error")
