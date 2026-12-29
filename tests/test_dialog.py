@@ -33,15 +33,26 @@ class DialogTest(unittest.TestCase):
         self.dialog.ask("공고 추천해줘")
         self.dialog.ask("1번 공고", action="analyze")
         self.dialog.chat = lambda *_: dict(notice("", "ok"), action="analyze")
-        self.dialog.ask("2번 지원 조건 분석해줘")
-        for invalid in ("0번 공고", "4번 분석", "100번"):
+        self.dialog.ask("2번 공고 지원 조건 분석해줘")
+        turn = self.dialog.ask("아까 1번 다시 분석해줘")
+        self.assertEqual(turn["reply"]["sources"][0]["posting_job_id"], 101)
+        for invalid in ("0번 공고", "4번 분석", "9번 다시 분석해줘", "100번"):
             self.assertIn("3개", self.dialog.ask(invalid)["reply"]["answer"])
-        self.assertEqual(self.calls, [(101, []), (201, [])])
+        self.assertEqual(self.dialog.job_id, 101)
+        self.assertEqual(self.calls, [(101, []), (201, []), (101, [])])
+
+    def test_공고_번호와_지원_횟수를_구별한다(self):
+        for message in ("4번 지원 조건", "4번에 지원해도 될까?", "4번 지원하고 싶어요",
+                        "4번 다시 분석해서 알려줘", "4번 분석하고 로드맵도 보여줘"):
+            self.assertEqual(picked_number(message), 4, message)
+        for message in ("여러 회사에 4번 지원했어요", "4번 지원한 적 있어요", "면접을 4번 준비했어"):
+            self.assertIsNone(picked_number(message), message)
 
     def test_조사가_붙은_번호로_분석과_로드맵_대상을_바꾼다(self):
         self.dialog.ask("공고 추천해줘")
         for question in ("1번의 지원조건 분석해줘", "1번이랑 내 스펙 비교해줘", "1번에 지원해도 될까?",
-                         "1번 회사의 로드맵 부탁해", "첫 번째의 우대 조건을 알려줘"):
+                         "1번 회사의 로드맵 부탁해", "첫 번째의 우대 조건을 알려줘",
+                         "1번 먼저 준비 로드맵 알려줘", "1번에서 내가 부족한 점은?", "첫 번째는 어때?"):
             with self.subTest(question=question):
                 self.dialog.ask("2번째 공고", action="analyze")
                 action = "roadmap" if "로드맵" in question else "analyze"

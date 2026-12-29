@@ -94,11 +94,32 @@ def _skill_filters(args, changes, message):
             _require_term(args, changes, message, "skills", token)
 
 
-def _check_scope(args, message):
-    if re.search("제외|빼고|말고|해제|풀어|아닌|대신", message):
+TRACK_INTRO = re.compile(
+    r"^\s*(?:저는|나는|전|난)?\s*(신입|경력)(?:직)?(?:인데요?|이고|입니다|이에요|이야)[\s,.!?]*"
+)
+TRACK_APPLICATION = re.compile(r"(신입|경력)(?:직)?으로\s*지원(?:이?\s*가능|할\s*수\s*있|하고\s*싶|[.!?]*$)")
+
+
+def _apply_track(args, career, message):
+    """이번 전형은 이전 검색보다 우선한다. 전형만으로 사용자 연수를 추정하지 않는다."""
+    filters = args.setdefault("filters", {})
+    filters["career"] = career
+    if career == "신입":
+        filters.pop("experience_years", None)
+        update = args.get("profile_update", {})
+        if update.get("experience_years") == 0 and not re.search(r"(?<!\d)0\s*년", message):
+            update.pop("experience_years")
+
+
+def _check_scope(args, message, *, job_search=False):
+    if job_search:
+        # "경력직 말고 신입으로 지원"처럼 전형을 바꿀 때만 앞의 제외 조건을 걷어 낸다.
+        message = re.sub(r"(?<![가-힣])(?:경력직?\s*말고\s*(?=신입)|신입직?\s*말고\s*(?=경력))", "", message)
+    if re.search("제외|빼고|말고|해제|풀어|아닌|아니|대신", message):
         return
-    # 빠진 필드만 보완한다. 복수 직무, 직무 전환, 경험 소개는 모델이 해석한다.
-    text = region_text(message)
+    # 자기소개를 떼고 "서울경기권 백엔드 개발자 공고"의 지역과 직무를 복원한다.
+    intro = TRACK_INTRO.match(message) if job_search else None
+    text = region_text(message[intro.end():] if intro else message)
     roles = list(ROLE_WORD.finditer(text))
     clear = args.get("clear", [])
     intern = re.search(
@@ -118,13 +139,18 @@ def _check_scope(args, message):
     if (len(areas) == 1 and areas[0].start() == 0 and not args.get("add_locations") and "location" not in clear
             and re.match(r"(?:에서)?\s*(?:신입|경력|채용)?\s*공고", text[areas[0].end():])):
         args.setdefault("filters", {}).setdefault("location", areas[0][1])
-    # '신입 공고'처럼 한 전형을 명시했는데 모델이 필터를 빠뜨린 경우만 보완한다.
-    track = re.search(r"(신입|경력)(?:직)?\s*(?:채용\s*)?공고", message)
-    if (track and len(set(re.findall("신입|경력", message))) == 1
-            and "무관" not in message and "career" not in clear):
-        filters = args.setdefault("filters", {})
-        if "experience_years" not in filters:
-            filters.setdefault("career", track[1])
+
+    if ("career" in clear or len(set(re.findall("신입|경력", message))) != 1
+            or re.search(r"(?:신입|경력)(?:직)?\s*무관", message)):
+        return
+    track = re.search(r"(신입|경력)(?:직)?\s*(?:채용\s*)?공고", text if job_search else message)
+    if job_search:
+        track = track or intro or TRACK_APPLICATION.search(text)
+        if track:
+            _apply_track(args, track[1], message)
+    elif track and "experience_years" not in args.get("filters", {}):
+        # 통계는 공고에 직접 붙인 전형만 보완한다. 자기소개로 전체 표본을 좁히지 않는다.
+        args.setdefault("filters", {}).setdefault("career", track[1])
 
 
 def check_statistics_request(args, message, previous=None):
@@ -159,7 +185,7 @@ def check_search_request(args, message):
     if count and 1 <= int(count[1]) <= 20:
         args["top_k"] = int(count[1])
 
-    _check_scope(args, message)
+    _check_scope(args, message, job_search=True)
     changes = args.get("profile_update", {})
     # '경력 2년 공고'의 숫자가 빠지면 해당 연차로 지원할 수 없는 공고까지 섞인다.
     # 연수 범위·전형 전환·개별 프로젝트 기간은 사용자 경력으로 추정하지 않는다.

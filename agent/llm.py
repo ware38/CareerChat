@@ -35,7 +35,8 @@ certificates=['정보처리기사'], requirement_type='preferred', top_k=3, use_
 이 경우 정보처리기사는 공고에만 필요한 조건이므로 profile_update에는 넣지 않는다.
 각 조건의 강도를 따로 판단한다. 선호·희망은 preferences, 명시적으로 필수인 항목만 required_filters에 넣는다.
 예: '부산에서만 가능하고 인턴이면 좋겠어' → required_filters.location='부산', preferences.employment_type='인턴'.
-'신입으로 지원'은 career, '경력 무관'은 생략한다. 본인 실무 '경력 5년'은 career='경력', experience_years=5다.
+'신입인데 공고 찾아줘', '신입으로 지원'은 filters.career='신입'이며 경력 연수를 0으로 추정하지 않는다.
+'경력 무관'은 전형을 생략한다. 본인 실무 '경력 5년'은 career='경력', experience_years=5다.
 사용자가 보유하지 않았거나 배우고 싶은 기술, 공고에만 나온 조건은 보유 역량에 넣지 않는다.
 개인 맞춤 추천, 막연한 구직 의사에는 반드시 search_jobs(use_profile=true)를 호출한다.
 프로필은 서버가 적용하므로 보유 기술을 다시 묻지 않는다. 자기소개와 구직 요청이 함께 있으면

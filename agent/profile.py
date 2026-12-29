@@ -72,9 +72,9 @@ def personalized_search(args, profile, changes=None, *, interest=None):
     current = dict(args.get("filters") or {})
     preferences = profile.get("preferences") or {}
     if changes:
-        # 한 문장에서 모델이 같은 희망 조건을 조회 필터로도 보낼 수 있다.
+        # 직무와 전형은 이번 요청을 우선한다. 특히 신입 전형을 빼면 이전 경력 정보가 적용된다.
         for key in (changes.get("preferences", {}) | changes.get("required_filters", {})):
-            if key != "role" and key in current and current[key] in preferences.get(key, []):
+            if key not in ("role", "career") and key in current and current[key] in preferences.get(key, []):
                 current.pop(key)
     # 희망 직무 질문에 명시한 이번 지역은 프로필의 선호 지역과 중복되어도 유지한다.
     filters.update(interest or {})

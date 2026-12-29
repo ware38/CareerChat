@@ -188,6 +188,57 @@ class ChatTest(unittest.TestCase):
                 self.assertEqual(filters.get("career"), expected)
                 self.assertEqual(reply.get("search_career"), expected)
 
+    def test_track_introduction_recovers_missing_filters_and_removes_inferred_years(self):
+        for message, filters, expected in [
+            ("신입인데 서울경기권 백엔드 개발자 공고 3개만 찾아줘.", {}, "신입"),
+            ("저는 신입입니다. 서울경기권 백엔드 개발자 공고 3개 찾아줘", {"experience_years": 0}, "신입"),
+            ("신입이야. 서울경기권 백엔드 개발자 공고 3개 찾아줘", {"career": "신입", "experience_years": 0}, "신입"),
+            ("서울경기권 신입 백엔드 개발자 공고 3개 찾아줘", {"career": "경력"}, "신입"),
+            ("경력직인데 서울경기권 백엔드 개발자 공고 3개만 찾아줘", {}, "경력"),
+        ]:
+            with self.subTest(message=message):
+                self.tool("search_jobs", filters=filters)
+                reply = chat(message, {})
+                args = self.jobs.search_jobs.call_args.kwargs
+                self.assertEqual(args["filters"], dict(location="서울경기권", role="백엔드 개발자", career=expected))
+                self.assertEqual(args["top_k"], 3)
+                self.assertEqual(reply["search_career"], expected)
+
+    def test_switch_to_entry_clears_previous_years_and_keeps_profile_intact(self):
+        from agent.dialog import Dialog
+
+        d = Dialog(chat, None, None)
+        d.profile.update(career="경력", experience_years=4)
+        self.tool("search_jobs", use_profile=True, top_k=3,
+                  filters=dict(location="서울경기권", role="백엔드 개발자", career="경력", experience_years=4))
+        d.ask("서울경기권 백엔드 개발자 경력 4년 공고 3개 찾아줘")
+        self.tool("search_jobs", mode="refine", filters={"experience_years": 0},
+                  profile_update={"preferences": {"career": "신입"}, "experience_years": 0})
+        d.ask("경력직 말고 신입으로 지원 가능한 공고만 다시 골라줘.")
+        expected = dict(location="서울경기권", role="백엔드 개발자", career="신입")
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], expected)
+        self.assertEqual(d.profile["_search"]["args"]["filters"], expected)
+        self.assertEqual(d.profile["_search"]["args"]["top_k"], 3)
+        self.assertEqual(d.search_career, "신입")
+        self.assertEqual((d.profile["career"], d.profile["experience_years"]), ("경력", 4))
+
+    def test_track_intro_is_not_a_filter_for_negation_mixed_tracks_or_statistics(self):
+        from agent.search_context import check_search_request, check_statistics_request
+
+        for message in ("신입인데 경력 무관 공고 찾아줘", "신입인데 신입·경력 모두 찾아줘",
+                        "신입이 아닌 사람도 지원할 수 있는 공고", "신입으로 지원하지 않을 거야",
+                        "신입 공고 말고 다른 공고", "신입인데 전형 제한 풀어줘", "신입으로 지원할 수 없는 공고"):
+            with self.subTest(message=message):
+                args = {}
+                check_search_request(args, message)
+                self.assertNotIn("career", args.get("filters", {}))
+        args = {"clear": ["career"]}
+        check_search_request(args, "신입인데 서울 공고 보여줘")
+        self.assertNotIn("career", args.get("filters", {}))
+        stats = {"skill": "SQL"}
+        check_statistics_request(stats, "신입인데 전체 공고에서 SQL 언급 통계 알려줘")
+        self.assertNotIn("career", stats.get("filters", {}))
+
     def test_seoul_gyeonggi_search(self):
         from rag.regions import matches, region_text
 

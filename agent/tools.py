@@ -57,7 +57,9 @@ class LookupFilters(Filters):
         if self.locations and self.location:
             raise ValueError("location과 locations 중 하나만 지정하세요")
         if self.career == "신입" and self.experience_years is not None:
-            raise ValueError("신입 검색에는 경력 연수를 생략하세요")
+            if self.experience_years != 0:
+                raise ValueError("신입 검색에는 경력 연수를 생략하세요")
+            self.experience_years = None  # 모델이 신입을 0년으로 중복 표기한 경우
         return self
 
 
