@@ -64,6 +64,11 @@ class Lookup(Arguments):
 
 
 class Search(Lookup):
+    mode: Literal["new", "refine", "within_results"] = Field(
+        "new", description="새 검색, 직전 조건 수정 후 전체 재조회, 직전 화면 목록 안에서만 검색")
+    add_locations: list[Term] | None = Field(None, min_length=1, max_length=20, description="기존 지역에 추가할 지역")
+    clear: list[Literal["location", "role", "career", "experience_years", "employment_type",
+                        "company_size", "sector", "query", "certificates", "skills", "requirement_type"]] | None = None
     certificates: list[Term] | None = Field(None, min_length=1, max_length=10, description="공고에 명시되어야 하는 자격증. 보유 자격증과 구분")
     skills: list[Term] | None = Field(None, min_length=1, max_length=10, description="명시적으로 언급되어야 하는 기술명")
 
@@ -91,7 +96,8 @@ def tool_args(call):
     """모델 도구 형식을 검증한 뒤 기존 조회 함수가 받는 지역 문자열로 변환한다."""
     from rag.regions import AREA, GROUPS, region_text
 
-    args = TOOLS[call.name][1].model_validate_json(call.arguments).model_dump(exclude_none=True)
+    parsed = TOOLS[call.name][1].model_validate_json(call.arguments)
+    args = parsed.model_dump(exclude_none=True)
     filters = args.get("filters", {})
     locations = filters.pop("locations", None)
     if locations:
@@ -105,8 +111,12 @@ def tool_args(call):
         filters["location"] = areas[0]
         args["query"] = query.replace(areas[0], "").strip()
     if call.name == "search_jobs":
+        if args["mode"] != "new":
+            for field in ("query", "top_k"):
+                if field not in parsed.model_fields_set:
+                    args.pop(field, None)
         exact = args.get("certificates", []) + args.get("skills", [])
-        if args["query"].casefold() in {term.casefold() for term in exact}:
+        if args.get("query", "").casefold() in {term.casefold() for term in exact}:
             args["query"] = ""
     return args
 

@@ -151,7 +151,7 @@ def get_skill_stats(skill: str, filters: dict | None = None, *, requirement_type
 
 
 def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
-                source="supabase", vectorize=None, targets=(), requirement_type=None, terms=()):
+                source="supabase", vectorize=None, targets=(), requirement_type=None, terms=(), within_ids=None):
     """채팅과 팀 API가 공유하는 검색. 번호 선택 시 검색 순위 대신 선택 순서를 보존한다."""
     if type(top_k) is not int or not 1 <= top_k <= 20:
         raise ValueError("top_k는 1~20")
@@ -165,6 +165,9 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
         if text:
             vector = (vectorize or vectors.query_vector)(text)
     rows = candidates(scope, source=source, vector=vector)
+    if within_ids is not None:
+        allowed = set(within_ids)
+        rows = [row for row in rows if row["posting_job_id"] in allowed]
     if targets:
         by_id = {r["posting_job_id"]: r for r in similarity_order(rows)}
         return [by_id[i] for i in targets] if all(i in by_id for i in targets) else []
@@ -185,11 +188,11 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
 
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
                 *, profile: dict | None = None, semantic: bool = True,
-                certificates=None, skills=None, requirement_type=None) -> list[dict]:
+                certificates=None, skills=None, requirement_type=None, within_ids=None) -> list[dict]:
     """팀 연동용 Source 목록. 상세 요건은 선택한 ID로 다시 조회한다."""
     terms = [*(certificates or []), *(skills or [])]
     rows = search_rows(query, filters, top_k, profile=profile, semantic=semantic,
-                       terms=terms, requirement_type=requirement_type)
+                       terms=terms, requirement_type=requirement_type, within_ids=within_ids)
     for row in rows:
         requirements = row.pop("requirements")
         best = row.pop("best")

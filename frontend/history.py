@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from frontend.dialog import EMPTY_PROFILE
+from agent.dialog import EMPTY_PROFILE
 
 
 # 로컬 저장소는 문자열만 보관한다. 탭 간 충돌이 나면 기존 기록을 덮어쓰지 않는다.

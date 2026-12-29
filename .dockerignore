@@ -14,7 +14,6 @@
 !frontend/
 !frontend/*.py
 !frontend/roadmap_example.json
-!frontend/recommendation.css
 !rag/
 !rag/*.py
 !rag/chat/

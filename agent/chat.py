@@ -9,6 +9,7 @@ from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
+from agent.search_context import merge_search, previous_search, search_snapshot
 from agent.tools import FUNCTION_TOOLS, TOOLS, tool_args
 
 
@@ -22,6 +23,14 @@ INSTRUCTIONS = """한국어 취업 상담사다. 사용자 요청을 처리할 �
 개인 맞춤 추천, 막연한 구직 의사에는 반드시 search_jobs(use_profile=true)를 호출한다.
 프로필은 서버가 적용하므로 보유 기술을 다시 묻지 않는다. 자기소개와 구직 요청이 함께 있으면
 search_jobs의 profile_update에 새 사실을 함께 담는다. 일회성 검색 조건은 저장하지 않는다.
+직전 검색 조건은 참고 데이터다. 독립된 새 요청이면 mode="new"로 시작하고 이전 조건을 섞지 않는다.
+조건 변경·해제·확대는 mode="refine"으로 바뀐 필드만 보내고 이전 조건을 반복하지 않는다.
+직전 결과가 없고 전체에서 다시 조회하자는 질문에 동의하면 mode="refine"으로 기존 조건을 유지한다.
+예: '경기도까지 포함해줘' → search_jobs({"mode":"refine","add_locations":["경기"]})
+'부산으로 바꿔줘' → search_jobs({"mode":"refine","filters":{"location":"부산"}})
+'지역 제한 풀어줘' → search_jobs({"mode":"refine","clear":["location"]})
+'그중', '이 목록에서만'처럼 직전 결과 안에서 좁힐 때만 mode="within_results"와 추가 요건을 보낸다.
+'그중 정보처리기사 우대만' → search_jobs({"mode":"within_results","certificates":["정보처리기사"],"requirement_type":"preferred"})
 공고를 찾거나 추천해 달라면 search_jobs를 호출한다. 직무와 기술이 동시에 나오면
 직무명은 filters.role에 질문 그대로, 기술·업무는 query에 각각 빠짐없이 넣는다.
 직무에 접미사를 붙이지 않는다. 예: '서비스 기획'은 '서비스 기획자'로 바꾸지 않는다.
@@ -100,6 +109,10 @@ def _execute(name, args, profile, job_id):
             scope = {k: scope[k] for k in ("career", "experience_years") if k in scope}
         hits = search_jobs(**args, profile=scope)
         if not hits:
+            if args.get("within_ids"):
+                count = len(args["within_ids"])
+                return make_reply("no_data", f"직전 목록 {count}개 중에는 조건을 충족하는 공고가 없어요. "
+                                  "접수 중인 전체 공고에서 이 조건으로 찾아볼까요?")
             scope = describe_search(args)
             return make_reply("no_data", f"조건에 맞는 채용공고를 찾지 못했습니다.\n{scope}\n지역이나 요건 범위를 넓혀서 다시 검색해 볼까요?".strip())
         return make_reply("ok", f"채용 포지션 {len(hits)}건을 찾았습니다.", hits)
@@ -136,7 +149,7 @@ def _execute(name, args, profile, job_id):
     return analysis
 
 
-def _chat(client, message, profile, job_id, personal_request, study):
+def _chat(client, message, profile, job_id, personal_request, study, delegate_actions):
     if job_id is None:
         selection = "선택된 공고가 없다. 상세·분석·로드맵 요청은 도구 호출 없이 '먼저 공고를 선택해 주세요.'라고 답한다."
     else:
@@ -153,6 +166,10 @@ def _chat(client, message, profile, job_id, personal_request, study):
     inputs = [{"role": "user", "content": message}]
     if profile.get("_reference_role") and job_id is None:
         inputs.insert(0, {"role": "user", "content": "이전 참고 직무 " + profile["_reference_role"]})
+    previous, ids = previous_search(profile)
+    if previous:
+        context = json.dumps({"조건": previous, "직전 결과 수": len(ids)}, ensure_ascii=False)
+        inputs.insert(0, {"role": "assistant", "content": "직전 검색 " + context})
     instructions = INSTRUCTIONS + "\n" + selection
     choice = {"type": "function", "name": "search_jobs"} if personal_request else "auto"
     for attempt in range(2):
@@ -186,6 +203,12 @@ def _chat(client, message, profile, job_id, personal_request, study):
 
     name = call.name
     personal = False
+    if delegate_actions and name in ("analyze_skills", "build_roadmap"):
+        return dict(make_reply("ok", ""), action="analyze" if name == "analyze_skills" else "roadmap")
+    if name == "search_jobs":
+        args = merge_search(args, previous, ids)
+        if args is None:
+            return make_reply("ok", "이어갈 공고 목록이 없어요. 희망 조건을 알려 주시면 새로 찾을게요.")
     if name == "save_profile":
         if not any(args.values()) and "experience_years" not in args:
             return make_reply("ok", ASK_INTEREST)
@@ -228,6 +251,8 @@ def _chat(client, message, profile, job_id, personal_request, study):
         return dict(make_reply("ok", result["answer"]), references=result["sources"])
 
     reply = _execute(name, args, profile, job_id)
+    if name == "search_jobs" and reply["status"] in ("ok", "no_data"):
+        reply["search_context"] = search_snapshot(args, reply["sources"])
     if name == "search_jobs" and reply["sources"] and args.get("filters", {}).get("career"):
         reply["search_career"] = args["filters"]["career"]
     # 판정과 통계는 Python이 계산한 답을 그대로 보여 준다.
@@ -252,7 +277,7 @@ def _chat(client, message, profile, job_id, personal_request, study):
     return reply
 
 
-def chat(message: str, profile: dict, posting_job_id: int | None = None) -> dict:
+def chat(message: str, profile: dict, posting_job_id: int | None = None, *, delegate_actions=False) -> dict:
     if not isinstance(message, str) or not message.strip():
         return make_reply("error", "질문을 입력해 주세요.")
     if not isinstance(profile, dict) or (posting_job_id is not None and type(posting_job_id) is not int):
@@ -275,7 +300,7 @@ def chat(message: str, profile: dict, posting_job_id: int | None = None) -> dict
                 profile["_asking_interest"] = True
                 return make_reply("ok", ASK_INTEREST)
         with get_client() as client:
-            return _chat(client, message, profile, posting_job_id, personal, study)
+            return _chat(client, message, profile, posting_job_id, personal, study, delegate_actions)
     except Exception as exc:
         # DB 주소나 API 키가 포함될 수 있는 오류 원문은 노출하지 않는다.
         logging.warning("채팅 처리 실패 (%s)", type(exc).__name__)

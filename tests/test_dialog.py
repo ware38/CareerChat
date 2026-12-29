@@ -3,7 +3,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 
-from frontend.dialog import Dialog, notice, picked_number
+from agent.dialog import Dialog, notice, picked_number
 from frontend.sample_backend import analyze_skills, chat
 
 

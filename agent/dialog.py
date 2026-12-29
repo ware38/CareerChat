@@ -3,15 +3,12 @@
 화면 코드와 나눠 두어 Streamlit 없이 테스트한다.
 """
 import re
+from copy import deepcopy
 
 
 EMPTY_PROFILE = dict(major=None, gpa=None, gpa_scale=None, career=None, experience_years=None,
                      skills=[], certificates=[], projects=[], preferences={})
 ORDER = {"첫": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
-SEARCH = re.compile(r"찾아|추천|검색|좁혀|다른\s*(?:공고|회사|직무)|목록")
-ROADMAP = re.compile(r"로드맵|준비|공부해야|뭐부터|무엇부터|보완|(?:자격증|시험|접수)\s*일정|언제\s*접수")
-
-ASKING = {"start", "career", "check", "hours"}  # B의 상담이 사용자의 답을 기다리는 단계
 
 
 def picked_number(message):
@@ -45,7 +42,7 @@ class Dialog:
 
     def reset(self):
         """새 대화. 이전 상태를 모두 지운다."""
-        self.profile, self.jobs, self.job_id, self.turns = dict(EMPTY_PROFILE), [], None, []
+        self.profile, self.jobs, self.job_id, self.turns = deepcopy(EMPTY_PROFILE), [], None, []
         self.search_career = None
 
     def ask(self, message, *, action=None):
@@ -67,39 +64,42 @@ class Dialog:
             if not 1 <= number <= len(self.jobs):
                 return notice(f"지금 목록에는 공고가 {len(self.jobs)}개 있어요. 그 안에서 골라 주세요.")
             self.job_id = self.jobs[number - 1]["posting_job_id"]
-        elif SEARCH.search(message):
-            self.job_id = None  # 새로 찾는 질문이면 이전 선택을 쓰지 않는다
+        if not action:
+            reply = self.chat(message, self.profile, self.job_id)
+            action = reply.pop("action", None)
+            if not action:
+                if "references" in reply:
+                    turn["references"] = reply.pop("references")
+                    return reply
+                self._remember(reply)
+                return reply
 
+        if self.job_id is None:
+            return notice("먼저 추천 목록에서 공고를 골라 주세요.")
         profile = self.profile
         if self.search_career and not profile.get("career"):
             profile = dict(profile, career=self.search_career)
-        if action == "analyze" and self.job_id is not None:
-            return self.analyze(self.job_id, profile)
-        # 상담 중인 답변("준비한 적 없어요" 등)과 공고를 찾기 전의 막연한 질문은 B의 상담에 맡긴다.
-        counseling = self.profile.get("_learning", {}).get("stage") in ASKING or not (self.jobs or self.job_id)
-        if action == "roadmap" or (ROADMAP.search(message) and not counseling and not (SEARCH.search(message) and self.job_id is None)):
-            if self.job_id is None:
-                return notice("어떤 공고를 준비할지 먼저 골라 주세요. 예: 두 번째 공고는 뭘 준비해야 해?")
-            # 항상 지금의 포지션과 프로필로 다시 분석한다. 이전 분석은 재사용하지 않는다.
-            turn["analysis"] = self.analyze(self.job_id, profile)
-            if turn["analysis"]["status"] == "ok" and not turn["analysis"]["checks"]:
-                return turn["analysis"]  # 전형을 되묻는 등 아직 비교할 요건이 없으면 B의 안내를 보여준다
-            turn["plan"] = self.roadmap(turn["analysis"], profile)
-            return dict(turn["analysis"], status=turn["plan"]["status"], answer=turn["plan"]["answer"])
-
-        reply = self.chat(message, self.profile, self.job_id)
-        if "references" in reply:
-            turn["references"] = reply.pop("references")
-        self._remember(reply)
-        return reply
+        analysis = self.analyze(self.job_id, profile)
+        if action == "analyze" or analysis["status"] != "ok" or not analysis["checks"]:
+            return analysis
+        turn["analysis"] = analysis
+        plan = self.roadmap(analysis, {k: v for k, v in profile.items() if not k.startswith("_")})
+        turn["plan"] = plan
+        return dict(analysis, status=plan["status"], answer=plan["answer"])
 
     def _remember(self, reply):
         """화면에 새 목록이 나왔으면 순서와 서버 ID를, 한 건을 분석했으면 그 포지션을 기억한다."""
+        context = reply.pop("search_context", None)
+        if context is not None:
+            self.profile["_search"] = context
+            self.job_id = None
+            self.jobs = list(reply["sources"])
+            self.search_career = reply.get("search_career")
+            return
         ids = [s["posting_job_id"] for s in reply["sources"]]
         if len(ids) == 1 and reply["checks"]:
             self.job_id = ids[0]
         elif ids and ids != [self.job_id]:
             self.jobs, self.job_id = list(reply["sources"]), None
             self.search_career = reply.get("search_career")
-        elif reply["status"] == "no_data" and self.job_id is None:
-            self.jobs = []
+            self.profile.pop("_search", None)

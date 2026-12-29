@@ -32,6 +32,10 @@ def analyze_skills(posting_job_id, profile):
 
 
 def chat(message, profile, posting_job_id=None):
+    if not profile.get("_learning") and any(w in message for w in ("준비", "로드맵", "뭐부터")):
+        return dict(_reply("ok", ""), action="roadmap")
+    if any(w in message for w in ("찾아", "추천", "좁혀")):
+        posting_job_id = None
     if posting_job_id is not None:
         return analyze_skills(posting_job_id, profile)
     region = next((r for r in ("서울", "부산") if r in message), None)

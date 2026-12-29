@@ -2,6 +2,7 @@
 import re
 import sys
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 
 import streamlit as st
@@ -12,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 from agent.roadmap import build_roadmap  # noqa: E402
 from frontend import history
-from frontend.dialog import Dialog  # noqa: E402
+from agent.dialog import Dialog  # noqa: E402
 from frontend.roadmap import show_certificates, show_checks  # noqa: E402
 
 EXAMPLES = [
@@ -33,7 +34,7 @@ def load_backend():
     try:
         from agent.analysis import analyze_skills
         from agent.chat import chat
-        return chat, analyze_skills, True
+        return partial(chat, delegate_actions=True), analyze_skills, True
     except ModuleNotFoundError as error:
         if error.name not in ("agent.analysis", "agent.chat"):
             raise  # 설치가 빠진 경우를 예제로 덮어 숨기지 않는다
