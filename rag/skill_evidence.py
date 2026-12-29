@@ -12,6 +12,15 @@ from rag.vectors import query_vector, validate_vector
 
 FOLDER = Path("data/private/skill_index")
 
+# 실제 검색과 팀 계정 점검에서 같은 날짜와 A등급 중복 제외 기준을 쓴다.
+ACTIVE_REFERENCES = """
+    FROM career_reference.skills s
+    WHERE s.current_batch AND (s.deadline IS NULL OR s.deadline >= %s)
+      AND NOT EXISTS (SELECT 1 FROM public.postings p JOIN public.posting_jobs j USING(posting_id)
+        WHERE p.source_site=s.site AND p.source_posting_id=s.posting
+          AND j.source_position_id=s.position_key)
+"""
+
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
@@ -35,25 +44,20 @@ def search_skill_evidence(query, limit=5, *, local=False):
     if not query.strip() or not 1 <= limit <= 20:
         raise ValueError("검색어와 1~20 사이의 결과 수가 필요합니다.")
     model, vector = query_vector(query)
+    today = datetime.now(timezone(timedelta(hours=9))).date()
     if local:
         rows = read(FOLDER / "grades.json")["rows"]
-        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
         scores = []
         for row, v in cached(rows, model):
-            if not row.get("deadline") or row["deadline"] >= today:
+            if not row.get("deadline") or row["deadline"] >= today.isoformat():
                 score = math.sumprod(v, vector) / (math.hypot(*v) * math.hypot(*vector))
                 scores.append(dict(row, score=score))
         return sorted(scores, key=lambda r: -r["score"])[:limit]
     with connect() as db:
         db.execute("SET LOCAL search_path = public, extensions")
-        result = db.execute("""SELECT payload, 1 - (embedding <=> %s::vector) AS score
-            FROM career_reference.skills s
-            WHERE current_batch AND model=%s
-              AND (deadline IS NULL OR deadline >= (now() AT TIME ZONE 'Asia/Seoul')::date)
-              AND NOT EXISTS (SELECT 1 FROM public.postings p JOIN public.posting_jobs j USING(posting_id)
-                WHERE p.source_site=s.site AND p.source_posting_id=s.posting
-                  AND j.source_position_id=s.position_key)
-            ORDER BY score DESC LIMIT %s""", (str(vector), model, limit))
+        result = db.execute(f"""SELECT payload, 1 - (embedding <=> %s::vector) AS score
+            {ACTIVE_REFERENCES} AND s.model=%s
+            ORDER BY score DESC LIMIT %s""", (str(vector), today, model, limit))
         return [dict(r["payload"], score=r["score"]) for r in result]
 
 
