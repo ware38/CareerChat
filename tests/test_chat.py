@@ -59,6 +59,34 @@ class ChatTest(unittest.TestCase):
     def answer(self, text):
         self.outputs.append(SimpleNamespace(status="completed", output=[], output_text=text))
 
+    @patch("rag.skill_evidence.search_skill_evidence")
+    def test_reference_question_filters_evidence_without_recommending_jobs(self, search):
+        search.return_value = [{
+            "grade": "B", "role": "백엔드 개발자", "source_url": "https://example.org",
+            "excerpts": [
+                {"kind": "required", "header": "필수", "evidence": "정보처리기사 필수"},
+                {"kind": "preferred", "header": "우대", "evidence": "정보처리기사 보유 우대"},
+            ],
+        }]
+        self.tool("find_references", role="백엔드")
+        profile = {}
+        reply = chat("백엔드에서 우대하는 정보처리기사 자격증 예시를 보여줘", profile)
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual([r["evidence"] for r in reply["references"]], ["정보처리기사 보유 우대"])
+        self.assertEqual(profile["_reference_role"], "백엔드")
+        self.assertEqual(reply["sources"], [])
+        self.assertEqual(len(self.requests), 1)
+        self.jobs.search_jobs.assert_not_called()
+
+    @patch("rag.skill_evidence.search_skill_evidence", return_value=[])
+    def test_missing_references_do_not_change_the_previous_role(self, search):
+        self.tool("find_references", role="백엔드")
+        profile = {"_reference_role": "데이터 분석"}
+        reply = chat("백엔드 직무에 필요한 역량 예시를 보여줘", profile)
+        self.assertEqual(reply["status"], "no_data")
+        self.assertEqual(profile["_reference_role"], "데이터 분석")
+        search.assert_called_once()
+
     def test_regional_search_uses_tool_without_profile_embedding(self):
         self.tool("search_jobs", filters={"location":"수도권", "career":"신입"})
         self.answer("신입 검색 결과")
