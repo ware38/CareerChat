@@ -61,7 +61,7 @@ class FitTest(unittest.TestCase):
 
     def test_silent_is_distinct_from_explicit_zero(self):
         checks = [item("SQL 활용 경험")]
-        for profile in ({}, {"skills": ["SQL"]}, {"projects": ["SQL 프로젝트 이름"]}):
+        for profile in ({}, {"projects": ["SQL 프로젝트 이름"]}):
             self.assertEqual(assess_fit(checks, profile).rate, 0)
         self.assertEqual(assess_fit(checks, {"projects": ["SQL 경험 없음"]}).rate, 0)
 
@@ -96,3 +96,54 @@ class FitTest(unittest.TestCase):
         self.assertEqual(reply["checks"], [item(evidence)])
         self.assertIn("직무적합도 50%", reply["answer"])
         self.assertIn("필수 요건 충족률 0%", reply["answer"])
+
+    def test_skill_name_is_partial_evidence_and_never_stacks(self):
+        checks = [item("SQL을 활용해 데이터를 추출하고 분석할 수 있는 분"), item("Python 개발 경험")]
+        profile = {"skills": ["sql", "SQL"], "_cert_scores": {"sql": (50, "SQLD")}}
+        fit = assess_fit(checks, profile)
+        self.assertEqual([s.points for s in fit.items], [50, None])
+        self.assertEqual(fit.rate, .25)
+        self.assertIn("보유 기술", fit.items[0].reason)
+        self.assertEqual(assess_fit([item("SQL 경험", "unmet")], profile).rate, 0)
+
+    def test_aliases_and_project_phrasing(self):
+        for text, project in [
+            ("SQL 활용 경험", "SQL로 데이터를 추출하고 가공했습니다"),
+            ("SQL 데이터 추출·가공", "SQL로 데이터를 추출하고 가공했습니다"),
+            ("SQL 데이터 추출 및 가공 경험", "SQL로 데이터를 추출하고 가공했습니다"),
+            ("데이터베이스 설계 경험", "DB 설계 경험"),
+            ("서비스 데이터베이스를 설계하고 구축해 본 경험이 있는 분", "DB를 설계하고 구축했습니다"),
+            ("데이터베이스 Migration을 수행해 본 경험", "PostgreSQL 마이그레이션 수행"),
+            ("파이썬 활용 경험", "Python으로 서버를 구현했습니다"),
+        ]:
+            with self.subTest(text=text):
+                fit = assess_fit([item(text)], {"projects": [project]})
+                self.assertEqual(fit.rate, 1)
+
+    def test_technology_boundaries_and_unverified_work(self):
+        for target, other in [("Java", "JavaScript"), ("자바", "자바스크립트"),
+                              ("SQL", "MySQL"), ("SQL", "SQLD"), ("Git", "GitHub")]:
+            with self.subTest(target=target):
+                profile = {"skills": [other], "projects": [other + " 활용 경험"]}
+                self.assertEqual(assess_fit([item(target)], profile).rate, 0)
+        for project in ["SQL로 추출하고 Python으로 가공", "SQL 데이터 가공 예정",
+                        "팀원이 SQL로 가공", "SQL로 가공하지 않았습니다", "SQL 사용 경험 없음"]:
+            with self.subTest(project=project):
+                self.assertEqual(assess_fit([item("SQL 가공 경험")], {"projects": [project]}).rate, 0)
+        self.assertEqual(assess_fit([item("DB 백업 경험")], {"projects": ["DB엔지니어 경력 2년"]}).rate, 0)
+
+    def test_alternatives_are_one_vote_and_conjunction_requires_both(self):
+        checks = [item("MySQL 또는 PostgreSQL 운영 경험"), item("MySQL 및 PostgreSQL 운영 경험")]
+        profile = {"projects": ["Postgres 운영 경험"]}
+        self.assertEqual([s.score for s in assess_fit(checks, profile).items], [100, 0])
+        self.assertEqual(assess_fit(checks, {"skills": ["PostgreSQL"]}).rate, .5)
+
+    def test_years_in_technical_work_do_not_prove_formal_eligibility(self):
+        text = "MySQL 기반 데이터베이스를 2년 이상 운영해 본 경험이 있는 분"
+        req = dict(kind="required", name="MySQL", evidence=text, applies_to="공통")
+        job = dict(role="DBA", posting_job_id=441, requirements=[req])
+        profile = {"career": "경력", "experience_years": 2}
+        for extra, percent in [({}, 0), ({"skills": ["MySQL"]}, 50), ({"projects": ["MySQL 운영 경험"]}, 100)]:
+            answer = analyze_skills(441, {**profile, **extra}, job=job)
+            self.assertIn(f"직무적합도 {percent}%", answer["answer"])
+            self.assertEqual(answer["checks"][0]["result"], "unknown")

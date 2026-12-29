@@ -69,7 +69,7 @@ def _summarize(role, checks, profile):
     fit = assess_fit(checks, profile)
     lines.append(fit.summary())
     if fit.items:
-        lines.append("직접 수행 100점, 관련 수강·인턴 참여 50점, 자격증 지식은 기준에 따라 50점 또는 100점. "
+        lines.append("직접 수행 100점, 보유 기술·관련 수강·인턴 참여 50점, 자격증 지식은 기준에 따라 50점 또는 100점. "
                      "인턴은 본인 결과물이 있으면 100점이며, 근거가 부족한 역량도 0점으로 계산합니다.")
     for item in fit.items:
         value = "0점 · 근거 부족" if item.points is None else f"{item.score}점"

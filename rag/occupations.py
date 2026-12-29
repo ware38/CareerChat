@@ -45,3 +45,39 @@ def role_match(query, title, normalize):
     if query in BUSINESS:
         return business_role(title) == query
     return normalize(query) in normalize(title)
+
+
+DB_ROLE = re.compile(
+    r"(?<![a-z])(?:dba(?![a-z])|(?:db|데이터베이스|database)[ -]*(?:엔지니어|관리자|engineer|administrator))", re.I)
+
+
+ROLE_PATTERNS = {
+    "data_engineering": r"데이터\s*엔지니어|data\s*engineer|빅데이터\s*개발",
+    "data_science": r"데이터\s*사이언|data\s*scientist",
+    "data_analysis": r"데이터\s*분석|data\s*analyst",
+    "fullstack": r"풀\s*스택|full[ -]?stack",
+    "backend": r"백[엔앤]드|back[ -]?end|서버\s*개발",
+    "frontend": r"프[론런]트엔드|front[ -]?end",
+    "security": SPECIALTIES["보안 엔지니어"] + r"|정보\s*보안|보안\s*(?:시스템|솔루션|운영)|모의해킹",
+    "devops": r"\bdevops\b|데브옵스",
+    "network": r"네트워크\s*(?:관제|엔지니어|운영)|^네트워크$|network\s*engineer",
+    "systems": r"시스템\s*엔지니어|systems?\s*engineer",
+    "qa": r"\bqa\b|테스터|품질\s*테스트|테스트\s*자동화",
+    "embedded": r"펌웨어|임베디드|embedded|firmware",
+    "machine_learning": r"머신러닝|딥러닝|machine\s*learning|(?:ai|ml)\s*(?:엔지니어|engineer|개발)",
+    "cloud": SPECIALTIES["클라우드 엔지니어"],
+    "mobile": r"모바일\s*개발|android|안드로이드|(?<![a-z])ios(?![a-z])",
+    "web": r"웹\s*개발|web\s*developer",
+    "software": r"개발자|프로그래머|software\s*engineer|(?:소프트웨어|솔루션|java|s/?w)\s*개발",
+}
+
+
+def role_category(title):
+    """원 직무명은 보존하고 확실히 구분되는 것만 분류한다."""
+    title = title or ""
+    if DB_ROLE.search(title):
+        return "database_admin"
+    for category, pattern in ROLE_PATTERNS.items():
+        if re.search(pattern, title, re.I):
+            return category
+    return business_role(title) or "unclassified"

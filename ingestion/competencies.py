@@ -8,7 +8,9 @@ from pathlib import Path
 from database.connection import connect, init_demo, run
 from database.load import save_posting
 from ingestion.core.common import active_issue, read
-from rag.competencies import CATEGORY, codes
+from rag.competencies import CATEGORY, codes, split_evidence
+from rag.occupations import role_category
+from rag.skill_match import requirement
 
 PREVIEW = Path("data/private/competencies.sqlite")
 
@@ -83,6 +85,48 @@ def backfill(db, pairs):
     print(f"verified {len(pairs)} links | missing before {len(missing)}")
 
 
+def structure_preview(db):
+    """로컬 SQLite 전용. 새 검수본을 불러온 뒤 같은 트랜잭션에서 다시 구성한다."""
+    if not isinstance(db, sqlite3.Connection):
+        raise TypeError("로컬 미리보기 전용")
+    if "role_category" not in {r["name"] for r in db.execute("PRAGMA table_info(posting_jobs)")}:
+        db.execute("ALTER TABLE posting_jobs ADD COLUMN role_category TEXT")
+    roles = [(role_category(r["role"]), r["posting_job_id"])
+             for r in db.execute("SELECT role, posting_job_id FROM posting_jobs")]
+    db.executemany("UPDATE posting_jobs SET role_category=? WHERE posting_job_id=?", roles)
+    db.execute("""CREATE TABLE IF NOT EXISTS job_competencies(
+        id INTEGER PRIMARY KEY,
+        requirement_id INTEGER NOT NULL REFERENCES requirements ON DELETE CASCADE,
+        condition_group INTEGER NOT NULL,
+        skill_id INTEGER NOT NULL REFERENCES skills,
+        operator TEXT NOT NULL CHECK(operator IN ('AND','OR')),
+        required_level TEXT NOT NULL CHECK(required_level IN ('knowledge','use','practice')),
+        actions TEXT NOT NULL, review INTEGER NOT NULL CHECK(review IN (0,1)),
+        UNIQUE(requirement_id,condition_group,skill_id))""")
+    db.execute("""CREATE VIEW IF NOT EXISTS position_competencies AS
+        SELECT jc.posting_job_id, r.kind, r.applies_to, r.evidence, s.name AS code, c.*
+        FROM job_competencies c JOIN requirements r USING(requirement_id)
+        JOIN job_chunks jc USING(job_chunk_id) JOIN skills s USING(skill_id)""")
+    db.execute("DELETE FROM job_competencies")
+    units = []
+    for row in db.execute("SELECT requirement_id,evidence FROM requirements"):
+        for group, part in enumerate(split_evidence(row["evidence"].strip()), 1):
+            need = requirement(part)
+            for skill in sorted(need.skills):
+                units.append((row["requirement_id"], group, need.operator, need.level,
+                              ",".join(sorted(need.actions)), need.review, CATEGORY, skill))
+    db.executemany("INSERT OR IGNORE INTO skills(category,name) VALUES (?,?)",
+                   sorted({u[-2:] for u in units}))
+    db.executemany("""INSERT INTO job_competencies
+        (requirement_id,condition_group,operator,required_level,actions,review,skill_id)
+        SELECT ?,?,?,?,?,?,skill_id FROM skills WHERE category=? AND name=?""", units)
+    count = db.execute("SELECT COUNT(*) FROM position_competencies").fetchone()[0]
+    if count != len(units) or db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("로컬 역량 연결 검증 실패")
+    print(f"local roles {sum(c != 'unclassified' for c,_ in roles)}/{len(roles)} | "
+          f"competencies {count} | requirements {len({u[0] for u in units})}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true")
@@ -110,6 +154,8 @@ def main():
         pairs = links(db, jobs)
         if stored(db) != pairs:
             raise ValueError("검수본 가공 결과 불일치")
+        with db:
+            structure_preview(db)
         with closing(sqlite3.connect(PREVIEW)) as out:
             db.backup(out)
         print(f"local PASS | {len(pairs)} links | {PREVIEW}")

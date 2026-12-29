@@ -4,7 +4,7 @@ import unittest
 from agent.fit import assess_fit
 from database.connection import init_demo
 from database.load import save_posting
-from ingestion.competencies import links, stored, backfill
+from ingestion.competencies import links, stored, backfill, structure_preview
 from rag.competencies import codes, split_evidence
 from rag.jobs import _rows
 
@@ -48,6 +48,7 @@ class CompetencyTest(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
         init_demo(db)
         text = "PostgreSQL 활용 경험 및 DB 설계 및 구축 경험"
         req = dict(kind="required", applies_to="공통", name="실무", evidence=text, keywords=["PostgreSQL"])
@@ -60,9 +61,25 @@ class CompetencyTest(unittest.TestCase):
             self.assertEqual(stored(db), pairs)
             backfill(db, pairs)
             self.assertEqual(len(pairs), 4)
+            structure_preview(db)
+            self.assertEqual(db.execute("SELECT role_category FROM posting_jobs").fetchone()[0], "database_admin")
+            actual = db.execute("""SELECT condition_group,code,required_level FROM position_competencies
+                                 ORDER BY condition_group""")
+            self.assertEqual([tuple(r) for r in actual], [(1,"postgresql","practice"), (2,"db","practice")])
             row = _rows(db, active=True)[0]["requirements"][0]
             self.assertEqual(row["keywords"], ["PostgreSQL"])
             self.assertEqual(row["competency_codes"], codes(text))
         req["evidence"] = "변경된 원문"
         with self.assertRaises(ValueError):
             links(db, {("example", "1", "a"): data})
+
+    def test_job_categories_and_ambiguous_groups(self):
+        from rag.occupations import role_category
+        from rag.skill_match import requirement
+        self.assertEqual(role_category("DB 엔지니어"), "database_admin")
+        self.assertEqual(role_category("데이터 엔지니어"), "data_engineering")
+        self.assertNotEqual(role_category("DB손해보험 영업"), "database_admin")
+        self.assertTrue(requirement("Java 및 Python 또는 Kotlin 경험").review)
+        self.assertFalse(requirement("MySQL 또는 PostgreSQL 운영 경험").review)
+        self.assertEqual(requirement("MySQL/PostgreSQL 운영 경험").operator, "OR")
+        self.assertEqual(requirement("Java 및 Python 개발/운영").operator, "AND")

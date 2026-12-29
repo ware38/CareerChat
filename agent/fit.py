@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 from rag.competencies import codes, split_evidence
+from rag.skill_match import matches, parse, requirement
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,10 @@ FRAGMENT = re.compile(r"(?:기본|기초|관련|전문)?\s*(?:지식|경험|역�
 TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|학습|수업|업무\s*보조|참여|참관")
 ACTION = re.compile(r"구현|개발|설계|구축|작성|분석|배포|운영|관리|제작|실습|수행|사용|활용|구성|적용|연동|처리")
 ABSENT = re.compile(r"(?:경험|학습|수강|사용|활용|해\s*본\s*적)\s*(?:이|은|도)?\s*(?:없|전무)|안\s*해봤")
-UNCERTAIN = re.compile(r"예정|계획|희망|하고\s*싶|목표|관심|준비\s*중|못했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|없|팀원만|타인")
+UNCERTAIN = re.compile(
+    r"예정|계획|희망|하고\s*싶|목표|관심|준비\s*중|못했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|"
+    r"없|팀원(?:만|이)|다른 사람이|타인|미경험|미사용|미보유|못\s*해|안\s*(?:함|써|해)|하지\s*못"
+)
 
 
 def _clean(text):
@@ -72,10 +76,11 @@ def _subject(text):
 
 def _tasks(projects):
     # 다른 기술로 한 작업이나 앞뒤 절의 부정 표현을 섞지 않는다.
+    # "설계하고 구축"은 한 작업으로, "설계하고 Python으로 분석"은 별개로 본다.
+    boundary = (r"[;\n]|[.!?]\s+|(?:하고|한 뒤|했고|했으며|하며|,)\s*(?=[a-z가-힣])"
+                r"(?!개발|구현|운영|구성|관리|배포|테스트|설계|구축|추출|가공|분석|복구|성능|백업|이관|이를)")
     for project in projects:
-        # "직접 설계하고 개발"은 같은 작업이다. 기술명으로 시작하는 다음 절만 분리한다.
-        boundary = r"(?:하고|한 뒤|했고)\s+(?=[a-z가-힣])"
-        for clause in re.split(r"[;\n]|" + boundary + r"(?!개발|구현|운영|구성|관리|배포|테스트)", project.casefold()):
+        for clause in re.split(boundary, project.casefold()):
             clause = _clean(clause)
             if clause:
                 yield clause
@@ -98,14 +103,15 @@ def _internship(entry):
     if re.search(r"인턴(?:십)?(?:으로|에|을|은|는)?\s*(?:지원|희망|준비|예정|계획|모집|할\s*예정|탈락|모르겠)", entry):
         return None, "인턴 수행 여부 확인 필요"
     if (DELIVERABLE.search(entry) and not UNCERTAIN.search(entry)
-            and not re.search(r"보조|참관|팀원만|타인|결과물만\s*열람", entry)):
+            and not re.search(r"보조|참관|결과물만\s*열람", entry)):
         return 100, "관련 인턴 결과물"
     return 50, "관련 인턴 참여 · 결과물 미확인"
 
 
 def _points(text, projects, certificates):
     topic, actions = _subject(text)
-    if not topic:
+    need = requirement(text)
+    if not topic and not need.skills:
         return None, "역량명 확인 필요"
     if "자격증" in text:
         title = re.split(r"\s+등\s+|자격증", text)[0].replace(" ", "")
@@ -113,14 +119,20 @@ def _points(text, projects, certificates):
             return 100, "해당 자격증 보유"
         return None, "해당 자격증 보유 확인 필요"
     best = (None, "수강 또는 직접 수행 근거 필요")
-    for entry in projects:
-        if not _has(entry, topic):
+    for entry, actual in projects:
+        if need.skills:
+            if not need.skills & actual.skills and not matches(need, actual, entry):
+                continue
+        elif not _has(entry, topic):
             continue
         if "인턴" in entry:
             points, reason = _internship(entry)
             if points is None:
                 continue
-            if points == 100 and actions and not all(verb in entry for verb in actions):
+            if points == 100 and (
+                (need.skills and (need.actions or len(need.skills) > 1) and not matches(need, actual, entry))
+                or (not need.skills and not all(verb in entry for verb in actions))
+            ):
                 points, reason = 50, "인턴 참여 · 요구 작업 일부 확인 필요"
             if points == 100:
                 return points, reason
@@ -144,26 +156,49 @@ def _points(text, projects, certificates):
             continue
         if re.search(r"참관|회의|보조|구경|강의만|참여만", entry):
             continue
+        if need.skills:
+            if re.search(r"(?:사용|활용)\s*가능", entry) and not actual.actions:
+                best = (50, "도구 사용 가능 · 지식 인정")
+                continue
+            if matches(need, actual, entry):
+                return 100, "직접 수행 경험 · " + ", ".join(sorted(need.skills & actual.skills or need.skills))
+            continue
         if actions == ["활용"] and re.search(r"설계|구축|개발|쿼리|사용|활용|운영", entry):
             return 100, "도구를 활용한 실습·업무"
         if not all(verb in entry for verb in actions):
             continue
         if ACTION.search(entry) or "경험" in entry:
             return 100, "직접 수행 경험"
+    if need.review and best[0] is None:
+        return None, "선택 조건과 필수 조건의 범위 확인 필요"
     return best
 
 
-def _knowledge(text, profile, projects):
+def _declared_skills(values):
+    held = set()
+    for text in values:
+        if not (UNCERTAIN.search(text) or TRAINING.search(text) or
+                re.search(r"인턴|희망|공부|배우|미숙|불가|제외|하고 싶|지원|아님|못\s*함", text)):
+            held.update(parse(text).skills)
+    return held
+
+
+def _knowledge(text, profile, projects, held):
     """복합 요건의 기초 지식만 인정한다. 운영·구축 실적을 자격증으로 대체하지 않는다."""
-    if re.search(r"자격증|실무|경력|운영|구축|배포|마이그레이션|migration|장애|프로젝트|인턴", text):
+    need = requirement(text)
+    if "자격증" in text:
         return 0, ""
+    overlap = sorted(need.skills & held)
+    declared = (50, f"{', '.join(overlap)} 보유 기술 · 지식 인정") if overlap else (0, "")
+    if need.review or re.search(r"실무|경력|운영|구축|배포|이관|마이그레이션|migration|장애|프로젝트|인턴", text):
+        return declared
     topics = set(codes(text))
     if re.search(r"설계|백업|복구|보안|성능|관리", text):
         topics.discard("db")
     if not topics:
-        return 0, ""
-    partial = len(topics) > 1 or re.search(r"경험|설계|개발|구현|고급|숙련|전문|능숙", text)
-    best = (0, "")
+        return declared
+    partial = need.actions or len(topics) > 1 or re.search(r"경험|설계|개발|구현|고급|숙련|전문|능숙", text)
+    best = declared
     for code in sorted(topics):
         score, name = profile.get("_cert_scores", {}).get(code, (0, ""))
         if score:
@@ -173,7 +208,7 @@ def _knowledge(text, profile, projects):
         if best[0] < 50 and any(
             TRAINING.search(p) and not UNCERTAIN.search(p)
             and not re.search(r"수강 안|수강하지|안 했|수강 못|수강할|수강하려|수강하고 싶", p)
-            and code in codes(p) for p in projects
+            and code in actual.skills for p, actual in projects
         ):
             best = 50, f"{code} 관련 교육"
     return best
@@ -184,7 +219,12 @@ def _fit_checks(checks):
         if check["kind"] != "required":
             continue
         text = _clean(check["evidence"])
-        if text in ("", "신입", "경력", "신입 가능", "경력무관", "경력 무관") or ELIGIBILITY.search(text) or FRAGMENT.fullmatch(text):
+        # 연수는 자격 판정에 남겨 두고, 같은 문장에 명시된 기술 작업은 별도로 평가한다.
+        eligibility = re.sub(r"\d+\s*(?:년|개월)\s*(?:이상|이하|미만|초과|[↑↓])?", "", text)
+        if not (requirement(text).skills and requirement(text).actions):
+            eligibility = text
+        if (text in ("", "신입", "경력", "신입 가능", "경력무관", "경력 무관")
+                or ELIGIBILITY.search(eligibility) or FRAGMENT.fullmatch(text)):
             continue
         parts = split_evidence(check["evidence"].strip())
         for part in parts:
@@ -193,20 +233,28 @@ def _fit_checks(checks):
 
 def assess_fit(checks, profile):
     """필수 역량 한 항목당 최대 100점. 근거가 없는 역량도 0점으로 평균에 포함한다."""
+    labels = {_clean(v) for v in profile.get("skills", [])}
+    held = _declared_skills(labels)
     projects = list(_tasks(profile.get("projects", [])))
     projects.extend(_clean(v) for v in profile.get("skills", [])
                     if TRAINING.search(v) or ABSENT.search(v) or "인턴" in v)
+    projects = [(entry, parse(entry)) for entry in projects]
     certificates = {"".join(v.casefold().split()) for v in profile.get("certificates", [])}
     items = []
     for check in _fit_checks(checks):
         text = _clean(check["evidence"])
+        if check["result"] == "unmet":
+            items.append(Competency(check["name"], 0, "미충족 확인"))
+            continue
         points, reason = _points(text, projects, certificates)
         if points is None and check["result"] == "met" and "인턴" in text:
             points, reason = 50, "인턴 참여 확인 · 결과물 확인 필요"
-        elif points is None and check["result"] == "met" and re.search(r"경험|프로젝트|자격증", text):
+        elif (points is None and check["result"] == "met"
+              and re.search(r"경험|프로젝트|자격증", text)
+              and ("자격증" in text or not requirement(text).skills or text not in labels)):
             points, reason = 100, "해당 요건 충족 확인"
-        if points != 100 and check["result"] != "unmet" and (profile.get("_cert_scores") or projects):
-            knowledge, evidence = _knowledge(text, profile, projects)
+        if points != 100 and (held or profile.get("_cert_scores") or projects):
+            knowledge, evidence = _knowledge(text, profile, projects, held)
             if knowledge > (points or 0):
                 points, reason = knowledge, evidence
         items.append(Competency(check["name"], points, reason))

@@ -3,7 +3,7 @@ import json
 import re
 from rag.regions import matches
 from database.connection import DEMO_DB
-from rag.occupations import role_match
+from rag.occupations import role_match, role_category
 from rag.chat.intent import role_key
 
 
@@ -85,12 +85,8 @@ def embedding_query(role, topic, skills=()):
     return " ".join(terms)
 
 
-DB_ROLE = re.compile(
-    r"(?<![a-z])(?:dba(?![a-z])|(?:db|데이터베이스|database)[ -]*(?:엔지니어|관리자|engineer|administrator))", re.I)
-
-
 def database_role(text):
-    return bool(DB_ROLE.search(text or ""))
+    return role_category(text) == "database_admin"
 
 
 def title_matches(role, title):

@@ -281,6 +281,20 @@ class ChatTest(unittest.TestCase):
         self.assertIn("직무적합도 100%", analysis["answer"])
         self.jobs.get_job_detail.assert_called_with(14)
 
+    def test_skill_only_and_direct_work_share_scores_with_detail(self):
+        text = "SQL 데이터 추출·가공 경험"
+        self.jobs.search_jobs.return_value = [dict(SOURCE, posting_job_id=1)]
+        self.jobs.get_job_detail.return_value = dict(SOURCE, posting_job_id=1, requirements=[
+            dict(kind="required", name="SQL", evidence=text, applies_to="공통")])
+        for profile, percent in [({"skills": ["SQL"]}, 50),
+                                 ({"projects": ["SQL로 데이터를 추출하고 가공했습니다"]}, 100)]:
+            self.tool("search_jobs", query="데이터 분석", use_profile=True, top_k=1)
+            result = chat("나한테 맞는 데이터 분석 공고 추천해줘", profile)
+            self.tool("analyze_skills")
+            detail = chat("지원 조건 분석", profile, 1)
+            for answer in (result, detail):
+                self.assertIn(f"직무적합도 {percent}%", answer["answer"])
+
     def test_db_engineer_and_certificate_score_consistent_with_detail(self):
         hits = [dict(SOURCE, posting_job_id=1), dict(SOURCE, posting_job_id=2, role="[핀다] DBA")]
         self.jobs.search_jobs.return_value = hits
