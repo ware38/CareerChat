@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agent.roadmap import build_roadmap  # noqa: E402
+from frontend import history
 from frontend.dialog import Dialog  # noqa: E402
 from frontend.roadmap import show_certificates, show_checks  # noqa: E402
 
@@ -46,8 +47,8 @@ def split(text):
 
 def profile_form(dialog):
     p, version = dialog.profile, st.session_state.form_version
-    with st.sidebar.form(f"profile{version}"):
-        st.subheader("내 프로필")
+    with st.sidebar.expander("내 프로필"), st.form(f"profile{version}", border=False):
+        st.caption("저장하면 현재 대화와 새 대화에 적용돼요. 이전 대화는 당시 프로필을 유지해요.")
         major = st.text_input("전공", p["major"] or "", key=f"major-{version}")
         career = st.selectbox("구분", ["선택 안 함", "신입", "경력"],
                               key=f"career-{version}", index=["선택 안 함", "신입", "경력"].index(p["career"] or "선택 안 함"))
@@ -64,8 +65,9 @@ def profile_form(dialog):
                                   experience_years={"신입": 0, "경력": years}.get(career),
                                   skills=split(skills), certificates=split(certificates),
                                   projects=[v.strip() for v in projects.splitlines() if v.strip()])
-            st.toast("프로필을 저장했어요. 다음 질문부터 반영돼요.")
-    st.sidebar.caption("이 대화에서만 쓰고 저장하지 않아요. 연락처는 입력하지 마세요.")
+            history.snapshot(st.session_state.book, dialog, save_profile=True)
+            history.persist()
+            st.rerun()
 
 
 def show_excerpt(excerpt):
@@ -145,15 +147,14 @@ def main():
         st.session_state.common_dialog = Dialog(chat, analyze, build_roadmap)
         st.session_state.real_backend, st.session_state.form_version = real, 0
     dialog = st.session_state.common_dialog
+    history.sync(dialog)
 
     title, button = st.columns([4, 1], vertical_alignment="center")
     title.title("CareerChat")
     if button.button("새 대화", width="stretch"):
-        dialog.reset()
-        st.session_state.pop("pending", None)
-        st.session_state.form_version += 1
-        st.rerun()
+        history.switch(dialog)
     profile_form(dialog)
+    history.history_list(dialog)
     if not st.session_state.real_backend:
         st.warning("가상 예제로 실행 중이에요. A·B의 기능이 합쳐지면 실제 공고로 바뀌어요.")
 
@@ -173,9 +174,11 @@ def main():
         message, action = pending
     if message:
         with st.spinner("답변을 준비하고 있어요."):
-            fields = ("major", "career", "experience_years", "skills", "certificates", "projects")
+            fields = history.PROFILE
             before = deepcopy({k: dialog.profile.get(k) for k in fields})
             dialog.ask(message, action=action)
+            history.snapshot(st.session_state.book, dialog)
+            history.persist()
             if any(dialog.profile.get(k) != v for k, v in before.items()):
                 st.session_state.form_version += 1
         st.rerun()

@@ -1,0 +1,142 @@
+"""이 브라우저의 기본 프로필과 대화별 상담 상태를 JSON으로 보관한다."""
+import json
+from copy import deepcopy
+from uuid import uuid4
+
+import streamlit as st
+
+from frontend.dialog import EMPTY_PROFILE
+
+
+# 로컬 저장소는 문자열만 보관한다. 탭 간 충돌이 나면 기존 기록을 덮어쓰지 않는다.
+storage = st.components.v2.component("careerchat_history", js="""
+export default function({data, setStateValue}) {
+    if (!data) return;
+    const key = "careerchat.history.v1";
+    const send = result => setStateValue("response", {id: data.id, ...result});
+    try {
+        const saved = localStorage.getItem(key);
+        if (data.op === "read") {
+            send({value: saved});
+            return;
+        }
+        const version = saved ? JSON.parse(saved).version : null;
+        if (version !== data.id && version !== data.previous) {
+            send({error: "conflict"});
+            return;
+        }
+        localStorage.setItem(key, data.value);
+        send({ok: true});
+    } catch (error) {
+        send({error: error.name === "QuotaExceededError" ? "quota" : "unavailable"});
+    }
+}
+""")
+
+FIELDS = ("profile", "turns", "jobs", "job_id", "search_career")
+PROFILE = ("major", "career", "experience_years", "skills", "certificates", "projects")
+
+
+def empty():
+    return dict(version=None, profile={}, active=None, chats={})
+
+
+def restore(dialog, book):
+    dialog.reset()
+    record = book["chats"].get(book["active"])
+    if record:
+        for field in FIELDS:
+            setattr(dialog, field, deepcopy(record[field]))
+    else:
+        dialog.profile.update(deepcopy(book["profile"]))
+
+
+def snapshot(book, dialog, *, save_profile=False):
+    if save_profile:
+        book["profile"] = {k: deepcopy(dialog.profile[k]) for k in PROFILE}
+    if dialog.turns:
+        key = book["active"] or uuid4().hex
+        book["active"] = key
+        book["chats"].pop(key, None)
+        book["chats"][key] = {k: deepcopy(getattr(dialog, k)) for k in FIELDS}
+
+
+def persist():
+    state = st.session_state
+    if state.get("storage_error") in ("conflict", "unavailable"):
+        return
+    book = state.book
+    version = uuid4().hex
+    book["version"] = version
+    state.storage_request = dict(op="write", id=version, previous=state.saved_version,
+                                 value=json.dumps(book, ensure_ascii=False, allow_nan=False))
+
+
+def sync(dialog):
+    state = st.session_state
+    if "book" not in state:
+        state.book = empty()
+        state.saved_version = None
+        state.storage_request = dict(op="read", id=uuid4().hex)
+    request = state.storage_request
+    result = storage(key="browser_history", data=request, on_response_change=lambda: None)
+    response = result.response
+    if request and response and response["id"] == request["id"]:
+        state.storage_request = None
+        state.storage_error = response.get("error")
+        if not state.storage_error and request["op"] == "read":
+            try:
+                book = json.loads(response["value"]) if response["value"] else empty()
+                if not isinstance(book["chats"], dict) or not isinstance(book["profile"], dict):
+                    raise ValueError
+                restore(dialog, book)
+                state.saved_version = book["version"]
+                state.book = book
+            except (KeyError, TypeError, ValueError, AttributeError):
+                state.storage_error = "unavailable"
+                dialog.reset()
+        elif response.get("ok"):
+            state.saved_version = request["id"]
+    if state.storage_request and request["op"] == "read":
+        st.caption("저장된 대화를 불러오는 중…")
+        st.stop()
+    if state.get("storage_error"):
+        st.sidebar.warning({
+            "quota": "브라우저 저장 공간이 부족해요. 이전 대화를 삭제해 주세요.",
+            "conflict": "다른 탭에서 기록이 변경돼 저장을 멈췄어요. 새로고침하면 최신 기록을 불러옵니다.",
+            "unavailable": "브라우저 저장 공간을 사용할 수 없어 이번 세션에서만 유지돼요.",
+        }[state.storage_error])
+    elif state.storage_request:
+        st.sidebar.caption("이 브라우저에 저장 중…")
+    else:
+        st.sidebar.caption("이 브라우저에 프로필과 대화가 저장돼요. 공용 PC에서는 사용에 주의하세요.")
+
+
+def switch(dialog, key=None):
+    state = st.session_state
+    state.book["active"] = key
+    restore(dialog, state.book)
+    state.pop("pending", None)
+    state.form_version += 1
+    persist()
+    st.rerun()
+
+
+def history_list(dialog):
+    book = st.session_state.book
+    with st.sidebar:
+        st.subheader("대화 기록")
+        if not book["chats"]:
+            st.caption("첫 질문을 보내면 여기에 저장돼요.")
+        for key, chat in reversed(book["chats"].items()):
+            title = " ".join(chat["turns"][0]["message"].split())
+            if st.button(title[:30] + ("…" if len(title) > 30 else ""), key=f"open-{key}",
+                         type="primary" if key == book["active"] else "secondary",
+                         help=title[:120], width="stretch"):
+                switch(dialog, key)
+        if book["active"]:
+            with st.popover("현재 대화 삭제"):
+                st.write("이 대화의 질문과 답변을 모두 삭제할까요?")
+                if st.button("삭제하기", type="primary"):
+                    del book["chats"][book["active"]]
+                    switch(dialog)
