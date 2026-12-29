@@ -3,9 +3,9 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from agent.conditions import certificate_key, compare_qualification, has_certificate_requirement
 from rag.competencies import split_evidence
-from agent.conditions import certificate_key, certificate_requirement
-from rag.skill_match import Requirement, matches, parse, requirement
+from rag.skill_match import Requirement, matches, matches_context, parse, requirement
 
 
 @dataclass(frozen=True)
@@ -73,12 +73,12 @@ ACTION = re.compile(r"구현|개발|설계|구축|작성|분석|배포|운영|�
 ABSENT = re.compile(r"(?:경험|학습|수강|사용|활용|해\s*본\s*적)\s*(?:이|은|도)?\s*(?:없|전무)|안\s*해봤")
 UNCERTAIN = re.compile(
     r"예정|계획|희망|하고\s*싶|목표|관심|준비\s*중|못했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|"
-    r"없|팀원(?:만|이)|다른 사람이|타인|미경험|미사용|미보유|못\s*해|안\s*(?:함|써|해)|하지\s*못"
+    r"없|팀원(?:만|이)|동료(?:만|가)|다른 사람이|타인|미경험|미사용|미보유|못\s*해|안\s*(?:함|써|해)|하지\s*못|해\s*보려고"
 )
 
 
 def _clean(text):
-    return " ".join(text.casefold().split()).lstrip("ㆍ•* -").rstrip(".")
+    return " ".join(text.casefold().split()).lstrip("·ㆍ•* -").rstrip(".")
 
 
 def _has(text, keyword):
@@ -101,8 +101,8 @@ def _subject(text):
 def _tasks(projects):
     # 다른 기술로 한 작업이나 앞뒤 절의 부정 표현을 섞지 않는다.
     # "설계하고 구축"은 한 작업으로, "설계하고 Python으로 분석"은 별개로 본다.
-    boundary = (r"[;\n]|[.!?]\s+|(?:하고|한 뒤|했고|했으며|하며|,)\s*(?=[a-z가-힣])"
-                r"(?!개발|구현|운영|구성|관리|배포|테스트|설계|구축|추출|가공|분석|복구|성능|백업|이관|이를)")
+    boundary = (r"[;\n]|[.!?]\s+|(?:와|과)\s*별도로\s+|(?:하고|한 뒤|했고|했으며|하며|,)\s*(?=[a-z가-힣])"
+                r"(?!싶|개발|구현|운영|구성|관리|배포|테스트|설계|구축|추출|가공|분석|복구|복원|성능|백업|이관|이를)")
     for project in projects:
         for clause in re.split(boundary, project.casefold()):
             clause = _clean(clause)
@@ -132,26 +132,31 @@ def _internship(entry):
     return 50, "관련 인턴 참여 · 결과물 미확인"
 
 
-def _points(text, projects, certificates):
+def _partial_knowledge(need, text, actual, entry):
+    """이해를 묻는 복합 작업만 부분 인정한다. 별도 실무 경험이나 기간을 대신하지 않는다."""
+    if (need.action_operator != "AND" or len(need.actions) < 2
+            or not re.search(r"이해(?!관계)|지식", text)
+            or re.search(r"경험|실무|경력|인턴|프로젝트|\d+\s*(?:년|개월)", text)):
+        return None
+    done = need.actions & actual.actions
+    if (not done or not matches_context(need, actual)
+            or not re.search(r"직접|수행|담당|경험|했|하였|해\s*본|완료", entry)):
+        return None
+    missing = need.actions - done
+    return f"{'·'.join(sorted(done))} 수행 · 지식 인정, {'·'.join(sorted(missing))} 확인 필요"
+
+
+def _points(text, projects):
     topic, actions = _subject(text)
     need = requirement(text)
-    # 자격증 이름만 기재한 필수 요건은 실제 보유 목록과 비교한다.
-    cert_name = certificate_requirement(text)
-    if cert_name:
-        if cert_name in certificates:
-            return 100, "해당 자격증 보유"
-        return None, "해당 자격증 보유 확인 필요"
     if not topic and not need.skills:
         return None, "역량명 확인 필요"
-    if "자격증" in text:
-        title = re.split(r"\s+등\s+|자격증", text)[0].replace(" ", "")
-        if title and title in certificates:
-            return 100, "해당 자격증 보유"
-        return None, "해당 자격증 보유 확인 필요"
     best = (None, "수강 또는 직접 수행 근거 필요")
     for entry, actual in projects:
         if need.skills:
-            if not need.skills & actual.skills and not matches(need, actual, entry):
+            direct = matches(need, actual, entry)
+            partial = None if direct else _partial_knowledge(need, text, actual, entry)
+            if not need.skills & actual.skills and not (direct or partial):
                 continue
         elif not _has(entry, topic):
             continue
@@ -160,7 +165,7 @@ def _points(text, projects, certificates):
             if points is None:
                 continue
             if points == 100 and (
-                (need.skills and (need.actions or need.concepts or need.review or len(need.skills) > 1) and not matches(need, actual, entry))
+                (need.skills and (need.actions or need.concepts or need.review or len(need.skills) > 1) and not direct)
                 or (not need.skills and not all(verb in entry for verb in actions))
             ):
                 points, reason = 50, "인턴 참여 · 요구 작업 일부 확인 필요"
@@ -190,8 +195,10 @@ def _points(text, projects, certificates):
             if re.search(r"(?:사용|활용)\s*가능", entry) and not actual.actions:
                 best = (50, "도구 사용 가능 · 지식 인정")
                 continue
-            if matches(need, actual, entry):
+            if direct:
                 return 100, "직접 수행 경험 · " + ", ".join(sorted(need.skills & actual.skills or need.skills))
+            if partial:
+                best = (50, partial)
             continue
         if actions == ["활용"] and re.search(r"설계|구축|개발|쿼리|사용|활용|운영", entry):
             return 100, "도구를 활용한 실습·업무"
@@ -216,8 +223,6 @@ def _declared_skills(values):
 def _knowledge(text, profile, projects, held):
     """복합 요건의 기초 지식만 인정한다. 운영·구축 실적을 자격증으로 대체하지 않는다."""
     need = requirement(text)
-    if "자격증" in text:
-        return 0, ""
     overlap = sorted(need.skills & held)
     declared = (50, f"{', '.join(overlap)} 보유 기술 · 지식 인정") if overlap else (0, "")
     if need.review or re.search(r"실무|경력|운영|구축|배포|이관|마이그레이션|migration|장애|프로젝트|인턴", text):
@@ -249,6 +254,7 @@ def _knowledge(text, profile, projects, held):
 
 
 def _fit_checks(checks):
+    units = {}
     for index, check in enumerate(checks):
         if check["kind"] != "required":
             continue
@@ -264,7 +270,11 @@ def _fit_checks(checks):
         parts = split_evidence(check["evidence"].strip())
         for part in parts:
             unit = check if len(parts) == 1 else dict(check, name=part, evidence=part)
-            yield index, unit
+            # 분리한 요건이 다른 원문에도 있을 수 있다. 원본 checks와 그 인덱스는 유지한다.
+            key = _clean(part)
+            if key not in units or unit["result"] == "unmet":
+                units[key] = (index, unit)
+    yield from units.values()
 
 
 class FitEvidence(NamedTuple):
@@ -300,12 +310,20 @@ def assess_fit(checks, profile):
         if check["result"] == "unmet":
             items.append(Competency(check["name"], 0, "미충족 확인", index, check["evidence"]))
             continue
-        points, reason = _points(text, projects, certificates)
+        # 자격증명 안의 '처리', '보안', '회계'를 실무나 지식 점수로 대체하지 않는다.
+        # 목표 계획에서는 자격증 취득 후의 이력으로 같은 AND/OR 조건을 다시 확인한다.
+        if has_certificate_requirement(text):
+            status, _ = compare_qualification(text, {"certificates": certificates})
+            met = status == "met" or check["result"] == "met"
+            reason = "자격 조건 충족 확인" if met else "해당 자격증 보유 확인 필요"
+            items.append(Competency(check["name"], 100 if met else None, reason, index, check["evidence"]))
+            continue
+        points, reason = _points(text, projects)
         if points is None and check["result"] == "met" and "인턴" in text:
             points, reason = 50, "인턴 참여 확인 · 결과물 확인 필요"
         elif (points is None and check["result"] == "met"
-              and re.search(r"경험|프로젝트|자격증", text)
-              and ("자격증" in text or not requirement(text).skills or text not in labels)):
+              and re.search(r"경험|프로젝트", text)
+              and (not requirement(text).skills or text not in labels)):
             points, reason = 100, "해당 요건 충족 확인"
         if points != 100 and (held or profile.get("_cert_scores") or projects):
             knowledge, evidence = _knowledge(text, profile, projects, held)

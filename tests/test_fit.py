@@ -167,6 +167,88 @@ class FitTest(unittest.TestCase):
                 fit = assess_fit([item(text)], {"projects": [project]})
                 self.assertEqual(fit.rate, 1)
 
+    def test_db_knowledge_credits_only_the_actions_demonstrated(self):
+        text = "데이터베이스 보안, 백업 및 복구에 대한 이해도가 높은 분"
+        check = item(text)
+        for project, expected in [
+            ("MySQL을 운영했고 AWS RDS에서 데이터 백업과 복구를 직접 수행했어", 50),
+            ("Amazon RDS에서 백업하고 복원했습니다", 50),
+            ("PostgreSQL 백업 및 복구를 수행했습니다", 50),
+            ("AWS RDS에서 보안, 백업과 복구를 수행했습니다", 100),
+            ("AWS RDS에서 DB를 운영했습니다", 0),
+            ("Windows RDS 파일 백업과 복구를 수행했습니다", 0),
+            ("AWS S3 백업 및 복구를 수행했습니다", 0),
+            ("MySQL을 운영했고 S3에서 파일 백업과 복구를 수행했습니다", 0),
+            ("AWS RDS 백업과 복구를 수행할 예정입니다", 0),
+            ("AWS RDS에서 보안, 백업과 복구를 도입하고 싶습니다", 0),
+            ("AWS RDS 백업을 공부해 보려고 준비했어요", 0),
+            ("AWS RDS 백업과 복구를 동료가 수행했습니다", 0),
+            ("AWS RDS와 별도로 S3에서 파일 백업 및 복구를 수행했어", 0),
+            ("팀원이 AWS RDS 백업과 복구를 수행했습니다", 0),
+            ("AWS RDS 백업과 복구를 수행하지 않았습니다", 0),
+        ]:
+            with self.subTest(project=project):
+                unit = assess_fit([check], {"projects": [project]}).items[0]
+                self.assertEqual(unit.score, expected)
+                if expected == 50:
+                    for term in ("백업", "복구", "보안 확인 필요"):
+                        self.assertIn(term, unit.reason)
+
+    def test_partial_knowledge_does_not_prove_practice_or_eligibility(self):
+        text = "데이터베이스 보안, 백업 및 복구에 대한 이해"
+        evidence = [text, "DB 보안, 백업 및 복구 실무 경험", "DB 백업 및 복구 경험",
+                    "DB 백업 및 복구에 대한 이해와 경험", "AWS 환경에서 DB 운영 경험"]
+        reqs = [dict(name=t, evidence=t, kind="required", applies_to="공통") for t in evidence]
+        profile = {"projects": ["AWS RDS에서 백업과 복구를 직접 수행했습니다"]}
+        result = analyze_skills(41, profile, job={"role": "DBA", "requirements": reqs}, include_fit=True)
+        self.assertEqual([unit["score"] for unit in result["fit"]["items"]], [50, 0, 100, 100, 0])
+        self.assertEqual(result["checks"][0]["result"], "unknown")
+        self.assertEqual(assess_fit([item(text, "unmet")], profile).rate, 0)
+        self.assertEqual(assess_fit([item("DB 보안 및 백업에 대한 이해와 경험")], profile).rate, 0)
+        self.assertEqual(assess_fit([item("DB 보안 및 백업 실무 경험")],
+                                    {"projects": ["MySQL 기초 강의를 수료함"]}).rate, 0)
+        self.assertEqual(assess_fit([item("MySQL 및 PostgreSQL 백업 및 보안 지식")],
+                                    {"projects": ["MySQL 백업을 수행했어요"]}).rate, 0)
+
+    def test_compound_certificates_use_the_same_rule_in_analysis_and_fit(self):
+        for text, held, expected in [
+            ("정보처리기사 또는 SQLD", ["SQLD (SQL 개발자)"], 100),
+            ("정보처리 기사 또는 정보처리 산업기사", ["정보처리기사"], 100),
+            ("SQLD 및 정보처리기사", ["정보처리 기사", "SQLD"], 100),
+            ("SQLD 및 정보처리기사", ["SQLD"], 0),
+            ("SQLD 자격증 및 정보처리기사 자격증", ["SQLD"], 0),
+            ("정보처리기사 또는 SQLD", [], 0),
+            ("정보보안기사 또는 SQLD", ["SQLD"], 100),
+            ("정보보안기사 및 SQLD", ["SQLD", "정보보안기사"], 100),
+            ("전산회계 1급 및 SQLD", ["전산회계 1급", "SQLD"], 100),
+        ]:
+            with self.subTest(text=text, held=held):
+                req = dict(name=text, evidence=text, kind="required", applies_to="공통")
+                profile = {"certificates": held, "_cert_scores": {}, "projects": [text + " 강의 수강"]}
+                reply = analyze_skills(1, profile, job={"role": "개발", "requirements": [req]}, include_fit=True)
+                self.assertEqual(reply["checks"][0]["result"], "met" if expected else "unknown")
+                self.assertEqual([c["score"] for c in reply["fit"]["items"]], [expected])
+                self.assertEqual(assess_fit([item(text)], profile).rate, expected / 100)
+
+    def test_work_does_not_substitute_for_explicit_certificates(self):
+        profile = {"projects": ["정보보안 업무 수행", "회계 실습", "Java 개발 경험"],
+                   "skills": ["정보보안", "회계", "Java"]}
+        for text in ("정보보안기사 및 SQLD", "전산회계 1급 및 SQLD", "정보처리기사 및 Java 개발 경험"):
+            with self.subTest(text=text):
+                self.assertEqual(assess_fit([item(text)], profile).rate, 0)
+
+    def test_knowledge_benchmark_does_not_require_holding_a_certificate(self):
+        fit = assess_fit([item("SQLD 수준의 SQL 지식"), item("전산회계 프로그램을 활용한 회계 실무 경험")],
+                         {"skills": ["SQL", "회계"]})
+        self.assertEqual([c.score for c in fit.items], [50, 50])
+
+    def test_duplicate_units_after_splitting_count_once_without_changing_checks(self):
+        checks = [item("SQL 경험 및 Java 경험"), item("ㆍsql  경험."), item("SQL 설계 경험")]
+        fit = assess_fit(checks, {"projects": ["SQL 활용 경험"]})
+        self.assertEqual([(s.check_index, s.score) for s in fit.items], [(0, 100), (0, 0), (2, 0)])
+        self.assertEqual(fit.rate, 1 / 3)
+        self.assertEqual(len(checks), 3)
+
     def test_technology_boundaries_and_unverified_work(self):
         for target, other in [("Java", "JavaScript"), ("자바", "자바스크립트"),
                               ("SQL", "MySQL"), ("SQL", "SQLD"), ("Git", "GitHub")]:

@@ -63,12 +63,21 @@ def _fit_reason(analysis):
     fit = analysis.get("fit", {})
     items = fit.get("items", [])
     parts = [fit["summary"] if checks else "직무적합도 산정 보류 · " + analysis["answer"]]
-    confirmed = [item["name"] for item in items if item["score"] == 100]
+    confirmed, duration_checks = [], []
+    for item in items:
+        if item["score"] != 100:
+            continue
+        if item.get("duration") and checks[item["check_index"]]["result"] == "unknown":
+            duration_checks.append(" ".join(item["evidence"].split()))
+        else:
+            confirmed.append(item["name"])
     credit = [item["reason"] for item in items if item["score"] and "지식 인정" in item["reason"]]
     pending = next((item for item in items if not item["has_evidence"]), None)
     missing = next((c for c in checks if c["kind"] == "required" and c["result"] == "unmet"), None)
     if confirmed:
         parts.append("100점 역량: " + ", ".join(confirmed[:2]))
+    if duration_checks:
+        parts.append("작업 경험은 인정했지만 요구 기간은 확인이 필요해요. " + " / ".join(duration_checks[:2]))
     if credit:
         parts.append(", ".join(dict.fromkeys(credit)))
     if pending:

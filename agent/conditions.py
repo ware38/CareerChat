@@ -73,6 +73,11 @@ _AND = {"and", "및", "그리고", "&"}
 _TECH = re.compile(r"[a-z][a-z0-9.+#-]*(?: [a-z0-9.+#-]+)*", re.I)
 
 
+def has_certificate_requirement(text):
+    """'정보처리기사 또는 SQLD'와 'SQLD 수준의 SQL 지식'을 구별한다."""
+    return "자격증" in text or any(certificate_requirement(part) for part in _CONNECTOR.split(text))
+
+
 def _major_key(value):
     # '전기공학'과 '전기공학과'는 같지만 '수학'이 '수학과'의 부분 문자열이라는 이유로 인정하지 않는다.
     key = "".join(value.split()).casefold()

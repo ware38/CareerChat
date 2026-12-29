@@ -597,6 +597,17 @@ class ChatTest(unittest.TestCase):
             for answer in (result, detail):
                 self.assertIn(f"직무적합도 {percent}%", answer["answer"])
 
+    def test_technical_credit_does_not_confirm_years_in_recommendation(self):
+        text = "Kotlin 또는 Java 기반의 서비스 개발 경험이 3년 이상이신 분"
+        self.jobs.get_job_detail.return_value = dict(SOURCE, requirements=[
+            dict(kind="required", name="Java", evidence=text, applies_to="공통")])
+        self.tool("search_jobs", use_profile=True, filters={"career": "신입"})
+        result = chat("내게 맞는 신입 공고 추천해줘", {"projects": ["Java로 API 개발"]})
+        self.assertIn("직무적합도 100%", result["answer"])
+        self.assertIn("요구 기간은 확인", result["answer"])
+        self.assertIn("3년", result["answer"])
+        self.assertNotIn("100점 역량", result["answer"])
+
     def test_db_engineer_and_certificate_score_consistent_with_detail(self):
         hits = [dict(SOURCE, posting_job_id=1), dict(SOURCE, posting_job_id=2, role="[핀다] DBA")]
         self.jobs.search_jobs.return_value = hits

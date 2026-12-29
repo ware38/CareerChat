@@ -13,7 +13,8 @@ ALTERNATIVES = (ENGINES, CLOUDS, {"java", "kotlin", "python", "javascript", "typ
 # 제품명과 일반 DB, 작업 태그를 중복 집계하지 않는다.
 NORMALIZE = (
     # 자격증 취득과 실무 수행은 따로 채점한다.
-    (r"빅데이터\s*분석\s*기사|sql[dp]\s*\(\s*sql\s*(?:개발자|전문가)\s*\)", "자격증"),
+    (r"정보\s*처리\s*(?:산업\s*)?(?:기사|기능사)|빅데이터\s*분석\s*기사|"
+     r"sql[dp]\s*\(\s*sql\s*(?:개발자|전문가)\s*\)", "자격증"),
     (r"자바\s*스크립트|(?<![a-z0-9])java\s*sc\s*ript(?![a-z0-9])", "javascript"),
     (r"(?<![a-z0-9])(?:ms\s*sql|sql[ -]?server)(?![a-z0-9])", "mssql"),
     (r"(?<![a-z0-9])(my|no|postgre)\s+sql(?![a-z0-9])", r"\1sql"),
@@ -71,6 +72,9 @@ def requirement(text):
 def _skills(text):
     skills = set(codes(text)) - {"db_design", "db_build"}
     skills.update(m[0].replace(".", "_") for m in TOOLS.finditer(text))
+    # 단독 RDS는 원격 데스크톱 등 다른 의미도 있다. AWS 제품임이 명확할 때만 인정한다.
+    if re.search(r"(?<![a-z0-9])(?:aws|amazon)\s+rds(?![a-z0-9])", text):
+        skills.update(("aws", "rds"))
     if re.search(r"통계\s*(?:모형|모델)|\bstatistical\s+model", text):
         skills.add("statistical_model")
     if re.search(r"데이터\s*웨어하우스", text):
@@ -144,19 +148,24 @@ def parse(text):
     return Requirement(frozenset(skills), frozenset(actions), operator, level, review, concepts, action_operator)
 
 
-def matches(need, actual, entry):
-    """한 작업 절의 기술과 수행 내용을 함께 검사한다."""
+def matches_context(need, actual):
+    """같은 절에서 기술 조합과 세부 개념을 모두 입증했는지 확인한다."""
     if not need.skills or need.review or actual.review or "OR" in (actual.operator, actual.action_operator):
         return False
     held = set(actual.skills)
-    if held & ENGINES:
+    if held & ENGINES or "rds" in held:
         held.add("db")
     if need.operator == "OR":
         if not need.skills & held:
             return False
     elif not need.skills <= held:
         return False
-    if not need.concepts <= actual.concepts:
+    return need.concepts <= actual.concepts
+
+
+def matches(need, actual, entry):
+    """한 작업 절의 기술과 수행 내용을 함께 검사한다."""
+    if not matches_context(need, actual):
         return False
     if need.action_operator == "OR":
         return bool(need.actions & actual.actions)
