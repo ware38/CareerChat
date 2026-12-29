@@ -175,9 +175,8 @@ def _statistics(args):
     label = {"preferred": "우대", "required": "필수"}.get(args.get("requirement_type"), "필수 또는 우대")
     scope = f"{conditions} 조건의 " if conditions else "전체 "
     answer = (
-        f"{scope}검수 포지션 {total}건 중 {matched}건({stats['rate']:.1%})에서 "
-        f"{label} 요건의 태그 또는 원문에 ‘{skill}’이 언급됐어요. "
-        "같은 포지션에서 여러 번 언급해도 한 건으로 셉니다."
+        f"{scope}검수 포지션 {total}건 중 ‘{skill}’ 언급은 {matched}건({stats['rate']:.1%})입니다. "
+        f"{label} 요건의 태그와 원문을 확인하고, 같은 포지션은 한 번만 셌어요."
     )
     return make_reply("ok", answer, stats=stats)
 
