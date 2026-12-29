@@ -597,6 +597,23 @@ class ChatTest(unittest.TestCase):
             for answer in (result, detail):
                 self.assertIn(f"직무적합도 {percent}%", answer["answer"])
 
+    def test_requested_years_missing_from_tool_are_only_a_search_filter(self):
+        from agent.search_context import check_search_request
+
+        profile = {"certificates": ["SQLD"]}
+        self.tool("search_jobs", filters={"role": "DBA", "career": "경력"}, use_profile=True)
+        reply = chat("보유 자격증을 고려해서 나에게 맞는 DBA 경력 2년 공고 5개 추천해줘", profile)
+        filters = self.jobs.search_jobs.call_args.kwargs["filters"]
+        self.assertEqual(filters, dict(role="DBA", career="경력", experience_years=2))
+        self.assertEqual(reply["search_context"]["args"]["filters"], filters)
+        self.assertNotIn("experience_years", profile)
+        for text in ("경력 2년 이상 공고", "경력 2년 5개월", "경력 2년에서 5년 공고",
+                     "경력 2년 공고 말고 신입", "프로젝트 기간 2년 공고"):
+            with self.subTest(text=text):
+                args = {}
+                check_search_request(args, text)
+                self.assertNotIn("experience_years", args.get("filters", {}))
+
     def test_technical_credit_does_not_confirm_years_in_recommendation(self):
         text = "Kotlin 또는 Java 기반의 서비스 개발 경험이 3년 이상이신 분"
         self.jobs.get_job_detail.return_value = dict(SOURCE, requirements=[
@@ -607,6 +624,20 @@ class ChatTest(unittest.TestCase):
         self.assertIn("요구 기간은 확인", result["answer"])
         self.assertIn("3년", result["answer"])
         self.assertNotIn("100점 역량", result["answer"])
+
+    def test_profile_request_before_or_after_the_role_uses_personal_search(self):
+        for prompt in ("서울과 경기에서 내가 지원할 신입 백엔드 공고 5개 추천해줘.",
+                       "신입 프론트엔드 엔지니어 공고 다섯 개를 내 스펙에 맞게 추천해줘.",
+                       "데이터 분석 공고를 제 프로필에 맞춰 찾아주세요."):
+            with self.subTest(prompt=prompt):
+                self.tool("search_jobs", filters={"career": "신입"})
+                reply = chat(prompt, {"skills": ["SQL"]})
+                self.assertEqual(self.requests[-1]["tool_choice"]["name"], "search_jobs")
+                self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "SQL")
+                self.assertIn("직무적합도", reply["answer"])
+        self.tool("analyze_skills")
+        chat("내가 지원할 이 공고의 지원 조건을 분석해줘", {"skills": ["SQL"]}, 42)
+        self.assertEqual(self.requests[-1]["tool_choice"], "auto")
 
     def test_db_engineer_and_certificate_score_consistent_with_detail(self):
         hits = [dict(SOURCE, posting_job_id=1), dict(SOURCE, posting_job_id=2, role="[핀다] DBA")]
@@ -702,7 +733,7 @@ class ChatTest(unittest.TestCase):
         self.assertNotIn("마케팅", reply["answer"])
         self.assertEqual(reply["answer"].count("관련 직무 · 직무적합도"), 2)
 
-    def test_unrated_dba_follows_scored_related_jobs_even_at_zero(self):
+    def test_direct_dba_including_unrated_precedes_related_roles(self):
         self.jobs.search_jobs.return_value = [
             dict(SOURCE, posting_job_id=i, role=role) for i, role in
             [(1, "DBA"), (2, "데이터 분석"), (3, "데이터 분석"), (4, "DB 엔지니어")]]
@@ -715,10 +746,47 @@ class ChatTest(unittest.TestCase):
         self.jobs.get_job_detail.side_effect = detail
         self.tool("search_jobs", query="DB 엔지니어", use_profile=True, top_k=4)
         reply = chat("DB 엔지니어 추천해줘", {"skills": ["SQL"]})
-        self.assertEqual(reply["search_context"]["ids"], [4, 2, 3, 1])
+        self.assertEqual(reply["search_context"]["ids"], [4, 1, 2, 3])
+        self.assertEqual(reply["related_job_ids"], [2, 3])
         self.assertIn("관련 직무 · 직무적합도 0%", reply["answer"])
         self.assertIn("산정을 보류한 공고 1건", reply["answer"])
-        self.assertIn("4. 예시기업 · DBA — 직무적합도 산정 보류", reply["answer"])
+        self.assertIn("2. 예시기업 · DBA — 직무적합도 산정 보류", reply["answer"])
+        self.assertNotIn("목록 끝", reply["answer"])
+
+    def test_office_roles_with_only_eligibility_are_not_replaced_by_unrelated_scores(self):
+        self.jobs.search_jobs.return_value = [
+            dict(SOURCE, posting_job_id=i, role=role) for i, role in
+            [(1, "일반 사무"), (2, "사무보조"), (3, "기술영업"), (4, "개발자")]]
+
+        def detail(jid):
+            text = {1: "학력 대졸 이상", 2: "경력 무관", 3: "Excel", 4: "Java"}[jid]
+            return dict(SOURCE, posting_job_id=jid, requirements=[
+                dict(kind="required", name=text, evidence=text, applies_to="공통")])
+
+        self.jobs.get_job_detail.side_effect = detail
+        self.tool("search_jobs", filters={"role": "사무직"}, use_profile=True, top_k=2)
+        reply = chat("사무직 공고 2개 추천해줘", {"skills": ["Excel"]})
+        self.assertEqual(reply["search_context"]["ids"], [1, 2])
+        self.assertEqual(reply["related_job_ids"], [])
+        self.assertIn("모두 직무적합도 산정을 보류", reply["answer"])
+        self.assertNotIn("0%", reply["answer"])
+
+    def test_alternatives_keep_similarity_order_when_role_is_unavailable(self):
+        self.jobs.search_jobs.return_value = [
+            dict(SOURCE, posting_job_id=i, role=role, similarity=score) for i, role, score in
+            [(7, "ML Engineer", .55), (8, "마케터", .45), (9, "경영지원", .21)]]
+        def detail(jid):
+            text = {7: "Python", 8: "대졸 이상", 9: "Excel"}[jid]
+            req = dict(kind="required", name=text, evidence=text, applies_to="공통")
+            return dict(SOURCE, posting_job_id=jid, requirements=[req])
+
+        self.jobs.get_job_detail.side_effect = detail
+        self.tool("search_jobs", filters={"role": "데이터 분석"}, use_profile=True, top_k=2)
+        reply = chat("데이터 분석 공고 2개 추천해줘", {"skills": ["Excel"]})
+        self.assertEqual(reply["search_context"]["ids"], [7, 8])
+        self.assertEqual(reply["related_job_ids"], [7, 8])
+        self.assertIn("직무군 공고는 없어요", reply["answer"])
+        self.assertIn("유사도 순서", reply["answer"])
 
     def test_missing_track_is_not_a_zero_score(self):
         self.jobs.get_job_detail.return_value["requirements"][0]["applies_to"] = "신입"

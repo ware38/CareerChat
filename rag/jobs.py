@@ -78,6 +78,9 @@ def _rows(db, filters=None, *, active=False, job_id=None, job_ids=None, vector=N
         job = rows.setdefault(jid, dict(**r, requirements=[]))
         if rid is None or (filters.get("career") and req["applies_to"] not in ("공통", filters["career"])):
             continue
+        # 수집 원문의 구분선만 있는 행을 추천 근거나 필수 역량으로 쓰지 않는다.
+        if not any(char.isalnum() for char in req["evidence"] or ""):
+            continue
         if rid not in reqs:
             reqs[rid] = dict(**req, keywords=[])
             if similarity is not None:

@@ -44,6 +44,20 @@ class CompetencyTest(unittest.TestCase):
             self.assertEqual(certificate_scores(["SQLD", "SQLP"])["sql"][0], 100)
             self.assertEqual(certificate_scores(["SQL"]), {})
 
+    def test_separator_lines_are_not_job_requirements(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        init_demo(db)
+        lines = ["학력 무관", "______", "C++ 개발 경험"]
+        reqs = [dict(kind="required", applies_to="공통", name=t, evidence=t, keywords=[]) for t in lines]
+        job = dict(source_position_id="a", role="개발자", requirements=reqs)
+        save_posting(dict(source_site="example", source_posting_id="1", company="예시", title="채용",
+                          source_url="https://example.org", is_closed=False, raw_text="\n".join(lines), jobs=[job]),
+                     connection=db)
+        self.assertEqual([r["evidence"] for r in _rows(db)[0]["requirements"]], [lines[0], lines[2]])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM requirements").fetchone()[0], 3)
+
     def test_storage_no_duplicates_and_no_keyword_leakage(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

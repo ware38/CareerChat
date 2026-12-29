@@ -54,6 +54,7 @@ class JobFit:
 
 
 # 지원 자격은 checks에서 별도로 판정한다. 프로젝트로 학력이나 경력 연수를 대체하지 않는다.
+TRAINING_COMPLETION = re.compile(r"(?:(?<!대)학원|교육\s*과정|부트캠프)\s*(?:수료|이수)(?:자|하신\s*분)?\s*(?:필수)?$")
 ELIGIBILITY = re.compile(
     r"학력|대졸|졸업|전공|학위|재학|지원\s*자격\s*제한|결격|출장|신원|병역|국적|운전면허|"
     r"운전\s*가능|근무\s*가능|입사\s*가능|제출|어학\s*점수|경력\s*[:：]?\s*(?:신입|경력|무관|무경험)|"
@@ -262,6 +263,9 @@ def _fit_checks(checks):
         # 연수는 자격 판정에 남겨 두고, 같은 문장에 명시된 기술 작업은 별도로 평가한다.
         eligibility = re.sub(r"\d+\s*(?:년|개월)\s*(?:이상|이하|미만|초과|[↑↓])?", "", text)
         need = requirement(text)
+        # 수료 자체는 지원 자격이다. 실무 경험과의 선택 조건은 기존 검토 절차에 남긴다.
+        if not need.review and TRAINING_COMPLETION.search(text):
+            continue
         if not (need.skills and (need.actions or "경험" in text)):
             eligibility = text
         if (text in ("", "신입", "경력", "신입 가능", "경력무관", "경력 무관")

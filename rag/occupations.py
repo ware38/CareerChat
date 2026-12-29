@@ -116,8 +116,12 @@ def role_code(name):
         return "security"
     if key in ("서버개발", "서버개발자", "백앤드"):
         return "backend"
-    if key in ("프론트엔드개발자", "frontend", "frontenddeveloper", "frontendengineer"):
+    if re.fullmatch(r"(?:프[론런]트엔드|frontend)(?:개발자?|엔지니어|developer|engineer)?", role_key(name)):
         return "frontend"
+    if key in ("사무직", "일반사무", "일반사무직", "사무보조"):
+        return "사무지원"
+    if key in ("회계직", "회계담당", "회계담당자"):
+        return "회계"
     return LABEL_CODES.get(key) or LABEL_CODES.get(role_key(name))
 
 

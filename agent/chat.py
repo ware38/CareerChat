@@ -15,8 +15,9 @@ from rag.recommend import requested_role, title_matches
 ASK_INTEREST = "어떤 일을 해 보고 싶으세요? 아직 모르겠다면 원하는 근무 지역이나 해 본 일 한 가지만 알려 주세요."
 JOB_WISH = re.compile(r"(?:나(?:는|도)?|저(?:는|도)?)?(?:일하고|취업하고)싶(?:어|어요|다|습니다)[.!?~]*")
 PERSONAL_REQUEST = re.compile(
-    r"(?:나한테|저한테|내게|저에게|나에게|내(?:스펙|조건|프로필|역량))"
-    r".{0,20}(?:맞는|적합한|어울리는|맞춰|기반으로).{0,12}(?:공고|채용|일자리|포지션).{0,10}(?:추천|찾아|보여|검색)"
+    r"(?:나한테|저한테|내게|저에게|나에게|(?:내|제)(?:스펙|조건|프로필|역량))"
+    r".{0,20}(?:맞는|맞게|적합한|어울리는|맞춰|기반으로).{0,12}(?:공고|채용|일자리|포지션).{0,10}(?:추천|찾아|보여|검색)"
+    r"|(?:공고|일자리|포지션).{0,8}(?:내|제)(?:스펙|조건|프로필|역량)에?맞(?:게|춰)(?:서)?(?:추천|찾아|보여|검색)"
 )
 SAVE_ONLY = re.compile(r"(?:저장|기록|수정|등록)만(?!하지|말고|해두지)")
 INTRO = re.compile(
@@ -36,7 +37,8 @@ def _personal_request(text, job_id):
     """자기소개에 구직 요청이 이어지면 처음부터 직무와 프로필을 함께 받는 검색 도구를 쓴다."""
     if SAVE_ONLY.search(text) or re.search(r"추천(?:은|을)?(?:하지|해주지|말|필요없)", text):
         return False
-    if PERSONAL_REQUEST.search(text) or (INTRO.search(text) and JOB_REQUEST.search(text)):
+    if PERSONAL_REQUEST.search(text) or (JOB_REQUEST.search(text) and (
+            INTRO.search(text) or re.search(r"(?:내가|제가)지원할", text))):
         return True
     return (job_id is None and bool(re.search(r"포트폴리오|포폴|이력서", text))
             and not re.search(r"작성법|피드백|첨삭|어떻게|[?]", text))
@@ -92,36 +94,39 @@ def _related_ids(role, hits):
 
 
 def _recommend(hits, profile, limit, role=""):
-    """산정 가능 여부, 희망 직무군, 점수 순으로 정렬한다. 동률이면 기존 검색 순서다."""
+    """희망 직무 안에서 적합도 순으로 정렬한다. 빈자리는 기존 검색 순으로 채운다."""
     profile = scoring_profile(profile)
+    related_ids = _related_ids(role, hits)
     ranked = _score_candidates(hits[:PERSONAL_WINDOW], profile)
-    if len(hits) > PERSONAL_WINDOW and sum(rate is not None for rate, _, _ in ranked) < limit:
-        ranked.extend(_score_candidates(hits[PERSONAL_WINDOW:], profile))
+    # 검색 단계가 희망 직무를 먼저 반환한다. 관련 직무만 남았다면 재정렬할 필요가 없다.
+    reserve = hits[PERSONAL_WINDOW:]
+    needs_scores = sum(rate is not None for rate, _, _ in ranked) < limit
+    if reserve and (len(ranked) < limit or (needs_scores and reserve[0]["posting_job_id"] not in related_ids)):
+        ranked.extend(_score_candidates(reserve, profile))
     if not ranked:
         return make_reply("no_data", "공고 상세 정보가 변경됐어요. 다시 검색해 주세요.")
 
-    # 실제로 채점한 후보만 분류하고 정렬과 설명, 카드에 같은 판정을 쓴다.
-    related_ids = _related_ids(role, (hit for _, hit, _ in ranked))
-
-    def order(candidate):
-        rate, hit, _ = candidate
-        return rate is None, hit["posting_job_id"] in related_ids, -(rate or 0)
-
     total = len(ranked)
-    ranked = sorted(ranked, key=order)[:limit]
-    rates = [rate for rate, _, _ in ranked if rate is not None]
-    deferred = len(ranked) - len(rates)
-    if not rates:
-        intro = "표시된 공고는 모두 직무적합도 산정을 보류했어요. 아래에서 공고별 사유를 확인해 주세요."
+    direct, related = [], []
+    for item in ranked:
+        group = related if item[1]["posting_job_id"] in related_ids else direct
+        group.append(item)
+    # 직무가 다른 후보는 서로 다른 요건의 점수로 비교하지 않고 벡터 검색 순서를 유지한다.
+    direct.sort(key=lambda item: (item[0] is None, -(item[0] or 0)))
+    ranked = (direct + related)[:limit]
+    deferred = sum(rate is None for rate, _, _ in ranked)
+    if deferred == len(ranked):
+        intro = "표시된 공고는 모두 직무적합도 산정을 보류했어요. 공고별 사유를 확인해 주세요."
     else:
-        intro = f"후보 {total}건 중 적합도를 계산한 공고 {len(rates)}건을 보여드려요."
-        if any(rates):
-            intro += " 같은 직무 그룹에서는 적합도가 높은 순서예요." if role else " 직무적합도가 높은 순서예요."
-        else:
-            intro += " 산정한 결과가 모두 0%여서 검색 순서를 유지했어요."
+        intro = f"후보 {total}건 중 {len(ranked)}건을 추천해요."
+        if sum(rate is not None for rate, _, _ in direct[:limit]) > 1:
+            intro += " 희망 직무 안에서는 적합도순으로 정렬했어요." if role else " 직무적합도순으로 정렬했어요."
+            intro += " 동점이면 검색 순서를 유지해요."
         intro += " 근거가 부족한 역량은 0점으로 계산해요."
         if deferred:
-            intro += f" 산정을 보류한 공고 {deferred}건은 목록 끝에 덧붙였어요."
+            intro += f" 산정을 보류한 공고 {deferred}건은 점수 없이 표시했어요."
+    if len(ranked) > len(direct):
+        intro += " 관련 직무는 검색어와 공고 내용의 유사도 순서예요."
     lines = [intro]
     for i, (_, hit, analysis) in enumerate(ranked, 1):
         reason = _fit_reason(analysis)
@@ -243,7 +248,8 @@ def _model_context(message, profile, job_id, personal_request, study, previous, 
                       "희망 직무와 근무 지역은 filters.role, filters.location에 담고 신입·경력과 보유 기술은 "
                       "profile_update에 담는다. 기술명만 보고 직무를 추측하지 않는다.")
     if personal_request:
-        selection += "\n지금은 맞춤 공고 추천 요청이다. 이번 발화에서 새로 밝힌 조건은 profile_update에 넣고 filters에는 일회성 필수 조건만 넣는다."
+        selection += ("\n지금은 맞춤 공고 추천 요청이다. 서버에서 기존 프로필을 적용하므로 다시 묻지 않는다. "
+                      "이번 발화에서 새로 밝힌 이력은 profile_update에, 요청한 직무·지역·전형은 filters에 넣는다.")
     if study:
         selection += ("\n직무 탐색을 위한 검색이다. 공부는 상담 목적이다. 공부, 준비 부족 등은 검색어나 프로필에 넣지 않는다. "
                       "학습 의사만 표현한 경우 query는 빈 문자열이다. 'SQL부터 공부하고 싶다'의 query는 'SQL'이다. "

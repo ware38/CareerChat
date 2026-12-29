@@ -161,6 +161,14 @@ def check_search_request(args, message):
 
     _check_scope(args, message)
     changes = args.get("profile_update", {})
+    # '경력 2년 공고'의 숫자가 빠지면 해당 연차로 지원할 수 없는 공고까지 섞인다.
+    # 연수 범위·전형 전환·개별 프로젝트 기간은 사용자 경력으로 추정하지 않는다.
+    years = re.search(r"경력\s*(\d{1,2}(?:\.\d+)?)\s*년(?=\s*(?:공고|채용|포지션|인\s*(?:나|내|저|제)|$))", message)
+    if (years and len(re.findall(r"\d+\s*년", message)) == 1
+            and not re.search(r"신입|무관|제외|말고|해제|풀어|아닌", message)
+            and not {"career", "experience_years"}.intersection(args.get("clear", []))
+            and "experience_years" not in changes and "experience_years" not in args.get("filters", {})):
+        args.setdefault("filters", {}).update(career="경력", experience_years=float(years[1]))
     if not changes.get("projects"):
         # 완료한 작업을 기술명 하나로만 축약한 경우, 자기소개 문장만 보존한다.
         for part in re.split(r"[.!]\s+|\n", message):

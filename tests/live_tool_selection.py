@@ -14,7 +14,7 @@ from agent.llm import MODEL
 # 질문, 화면에서 직무를 선택했는지, 기대 함수, 기대 인자
 CASES = [
     ("서울에서 SQL을 쓰는 신입 데이터 분석 공고 3개 찾아줘", False, "search_jobs",
-     {"query": "SQL", "filters": {"role": "데이터 분석", "location": "서울", "career": "신입"}, "top_k": 3}),
+     {"query": "", "skills": ["SQL"], "filters": {"role": "데이터 분석", "location": "서울", "career": "신입"}, "top_k": 3}),
     ("신입 공고를 보여줘", False, "search_jobs",
      {"query": "", "filters": {"career": "신입"}, "top_k": 5}),
     ("이 공고의 필수 조건이랑 우대 사항을 나눠서 보여줘", True, "get_job_detail", {}),

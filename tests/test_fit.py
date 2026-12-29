@@ -106,6 +106,18 @@ class FitTest(unittest.TestCase):
                   item("SQL", "met", "preferred")]
         self.assertEqual(assess_fit(checks, {"projects": ["SQL 활용 경험"]}).items, [])
 
+    def test_java_development_does_not_prove_academy_completion(self):
+        checks = [item("Java개발 관련 학원 수료"), item("Java 개발 경험")]
+        fit = assess_fit(checks, {"projects": ["Java로 서버 개발"]})
+        self.assertEqual([(unit.check_index, unit.score) for unit in fit.items], [(1, 100)])
+
+    def test_training_with_alternative_experience_keeps_the_requirement_for_review(self):
+        for text in ("교육과정 이수 또는 Java 개발 경험", "Java 개발 경험 또는 교육과정 이수"):
+            with self.subTest(text=text):
+                fit = assess_fit([item(text)], {"projects": ["Java로 서버 개발"]})
+                self.assertEqual([unit.evidence for unit in fit.items], [text])
+                self.assertIn("확인 필요", fit.items[0].reason)
+
     def test_silent_is_distinct_from_explicit_zero(self):
         checks = [item("SQL 활용 경험")]
         for profile in ({}, {"projects": ["SQL 프로젝트 이름"]}):
