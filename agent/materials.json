@@ -26,6 +26,7 @@
   },
   {
     "title": "SQLD 등 데이터 자격검정 안내",
+    "exact_only": true,
     "url": "https://www.dataq.or.kr",
     "language": "한국어",
     "topics": [
@@ -62,6 +63,7 @@
   },
   {
     "title": "정보처리기사 시험정보",
+    "exact_only": true,
     "url": "https://www.q-net.or.kr/crf005.do?id=crf00503s02&jmCd=1320",
     "language": "한국어",
     "topics": [

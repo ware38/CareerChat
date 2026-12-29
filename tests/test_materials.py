@@ -56,6 +56,14 @@ class MaterialsTest(unittest.TestCase):
         self.assertIn("Linux 명령줄 입문", self.titles(found))
         self.assertTrue(all("서버" in m["summary"] for _, m in found))
 
+    def test_자격시험_링크는_해당_자격증이_명시될_때만_추천한다(self):
+        client = FakeClient()
+        build(client, self.path)
+        found = search(["의사소통능력", "정보처리기사 우대", "SQLD 보유"], client, top_k=len(MATERIALS), path=self.path)
+        for name, title in [("정보처리기사 우대", "정보처리기사 시험정보"), ("SQLD 보유", "SQLD 등 데이터 자격검정 안내")]:
+            self.assertNotIn(title, self.titles(found["의사소통능력"]))
+            self.assertIn(title, self.titles(found[name]))
+
     def test_경험_안내는_주제어가_맞을_때만_나온다(self):
         class Same(FakeClient):
             def create(self, model, input):
