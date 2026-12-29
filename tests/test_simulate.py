@@ -4,8 +4,9 @@ from datetime import date
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
-from agent.resume import apply
-from agent.simulate import add, after, certificate_points, make_plan, score
+from agent.analysis import analyze_skills
+from agent.resume import apply, rows_from
+from agent.simulate import add, certificate_points, make_plan, score
 
 TODAY = date(2026, 12, 29)
 
@@ -61,23 +62,57 @@ class SimulateTest(unittest.TestCase):
         self.assertEqual([(s["kind"], s["after"]) for s in plan["steps"]], [("교육", 50.0), ("프로젝트", 100.0)])
 
     def test_오래_걸리는_과정은_하나씩만_권한다(self):
-        plan = self.plan(["SQL", "포토샵", "Kotlin", "AI", "무역"], profile(), goal=100)
+        plan = self.plan(["SQL", "AWS", "Spring", "포토샵", "무역"], profile(), goal=100)
         kinds = [s["kind"] for s in plan["steps"]]
         self.assertEqual((kinds.count("부트캠프"), kinds.count("인턴") <= 1), (1, True))
 
     def test_배우기만_해서는_50점을_넘지_않는다(self):
-        """요건에 '직접'이 있어 계산 함수가 100점을 줘도 수료만 한 활동은 50점까지만 인정한다."""
-        def generous(items, person):
-            return [NS(name=c["name"], points=100 if person.get("projects") else None) for c in items]
-        plan = make_plan(checks("SQL을 직접 다뤄 본 분"), profile(), 80, today=TODAY, assess=generous)
-        self.assertEqual([(s["kind"], s["after"]) for s in plan["steps"]], [("부트캠프", 50.0), ("프로젝트", 100.0)])
+        """요건에 '직접', '구축'이 있어도 수료나 인턴 기록에 해 본 것처럼 옮겨 적지 않는다."""
+        for name in ("SQL을 직접 다뤄 본 분", "Linux 서버 구축 경험", "REST API 설계 및 구현 경험"):
+            plan = make_plan(checks(name), profile(), 80, today=TODAY)
+            self.assertEqual([s["after"] for s in plan["steps"]], [50.0, 100.0], name)
+            self.assertEqual(plan["steps"][-1]["kind"], "프로젝트")
 
-    def test_인턴은_3개월_이상일_때만_100점까지_인정한다(self):
-        def generous(items, person):
-            return [NS(name=c["name"], points=100 if person.get("projects") else None) for c in items]
-        intern = lambda months: dict(kind="인턴", rows=[dict(type="인턴", name="인턴", skills=["SQL"], months=months, output=False)])
-        rates = [after(checks("SQL"), profile(), [intern(m)], generous)[1] for m in (1.8, 3, None)]
-        self.assertEqual(rates, [50.0, 100.0, 50.0])
+    def test_예상_점수는_이력에_추가하고_다시_분석한_점수와_같다(self):
+        from frontend.resume import from_table, to_table
+        self.table.return_value = TABLE + (("정보처리기사", "cs", 100),)
+        person = dict(profile(("강의", "운영체제", ["Linux"], False)), career="신입")
+        jobs = (["정보처리기사 자격증 보유자", "Java, Spring Boot 기반 백엔드 개발 경험"],
+                ["SQLD 자격증", "Linux 서버 구축 경험"], ["Python과 SQL로 데이터를 직접 뽑고 다루실 수 있는 분", "Tableau 활용"],
+                ["Java 및 JavaScript 기반 웹 개발", "Git 등 형상관리 도구 활용 능력", "RDBMS 및 SQL에 대한 이해"])
+
+        def analyze(who, names):
+            job = dict(posting_job_id=55, company="가", role="개발", requirements=[
+                dict(kind="required", name=n, evidence=n, applies_to="공통") for n in names])
+            return analyze_skills(55, dict(who, _cert_scores=certificate_points(who["certificates"], self.table())),
+                                  job=job, include_fit=True)
+
+        for names in jobs:
+            first = analyze(person, names)
+            plan = make_plan(first["checks"], person, 100, job=first["sources"][0], today=TODAY)
+            self.assertEqual(plan["before"], round(first["fit"]["rate"] * 100, 1))
+            rows = rows_from(person) + [r for s in plan["steps"] for r in s["rows"]]
+            real = analyze(apply(person, from_table(to_table(rows))), names)  # 화면의 표에 적고 저장한 것과 같다
+            self.assertEqual(plan["after"], round(real["fit"]["rate"] * 100, 1), names)
+            self.assertGreater(plan["after"], plan["before"])
+
+    def test_취득한_자격증은_처음_판정이_미충족이어도_반영한다(self):
+        stale = [dict(c, result="unmet") for c in checks("정보처리기사 자격증 보유자")]
+        plan = make_plan(stale, profile(), 80, today=TODAY)
+        self.assertEqual([(s["title"], s["after"]) for s in plan["steps"]], [("정보처리기사 취득", 100.0)])
+
+    def test_경력에게_인턴을_권하지_않는다(self):
+        for career, expected in (("신입", True), ("경력", False)):
+            plan = make_plan(checks("무역 사무"), dict(profile(), career=career), 100, today=TODAY, assess=assess)
+            self.assertEqual("인턴" in [a["kind"] for a in plan["steps"] + plan["others"]], expected)
+
+    def test_모집이_끝난_과정은_계획에_넣지_않는다(self):
+        plan = self.plan(["Kotlin", "포토샵", "알고리즘"], profile(), goal=100)
+        self.assertNotIn("부트캠프", [s["kind"] for s in plan["steps"]])
+        self.assertTrue(plan["others"] and not any(a["open"] for a in plan["others"]))
+
+    def test_학력은_활동으로_채우라고_하지_않는다(self):
+        self.assertEqual(self.plan(["학사 이상"], profile())["steps"], [])
 
     def test_B의_계산으로_자격증과_프로젝트가_오른다(self):
         self.table.return_value = TABLE

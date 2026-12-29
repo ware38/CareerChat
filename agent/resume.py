@@ -130,6 +130,12 @@ def _is_not_yet(name, text):
     return bool(NOT_YET.search(name)) or bool(lines) and all(NOT_YET.search(line) for line in lines)
 
 
+def with_level(name, text):
+    """문장에 급수가 있으면 함께 적는다. '리눅스마스터'와 '리눅스마스터 2급'은 점수가 다르다."""
+    level = re.search(re.escape(name) + r"\s*([1-3])\s*급", text, re.I)
+    return f"{name} {level[1]}급" if level else name
+
+
 def _missed_certificates(text, rows):
     """AI가 빠뜨린 자격증을 이름 목록으로 한 번 더 찾는다. 아직 따지 않은 것은 넣지 않는다."""
     known = " ".join(r["name"] for r in rows if r["type"] == "자격증")
@@ -138,16 +144,16 @@ def _missed_certificates(text, rows):
             continue
         for name in find_certificates(line):
             if name not in find_certificates(known):
-                level = re.search(re.escape(name) + r"\s*([1-3])\s*급", line, re.I)
                 known += " " + name
-                yield dict(type="자격증", name=f"{name} {level[1]}급" if level else name, skills=[], months=None, output=False)
+                yield dict(type="자격증", name=with_level(name, line), skills=[], months=None, output=False)
 
 
 def _grade(data, text):
     """학점과 만점이 모두 원문에 있고 범위가 맞을 때만 쓴다."""
     gpa, scale = data["gpa"], data["gpa_scale"]
     numbers = {float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)}
-    return (gpa, scale) if gpa in numbers and scale in numbers and 0 < gpa <= scale <= 5 else (None, None)
+    valid = gpa in numbers and scale in numbers and 0 < gpa <= scale <= 5
+    return (float(gpa), float(scale)) if valid else (None, None)  # AI가 4.0을 정수 4로 줄 때가 있다
 
 
 def extract(text, client):

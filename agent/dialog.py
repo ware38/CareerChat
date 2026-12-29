@@ -126,7 +126,8 @@ class Dialog:
                 title = " · ".join(s for s in (job.get("company"), job["role"]) if s)
                 reply["answer"] = f"{title}\n\n{FIT_GUIDE}"
             return reply
-        turn["analysis"], turn["profile"] = analysis, deepcopy({k: v for k, v in profile.items() if not k.startswith("_")})
+        turn["analysis"], turn["profile"] = analysis, deepcopy({
+            k: v for k, v in profile.items() if not k.startswith("_") or k == "_learning"})  # 상담에서 확인한 답도 같은 점수를 내는 데 쓴다
         plan = self.roadmap(analysis, {k: v for k, v in profile.items() if not k.startswith("_")})
         turn["plan"] = plan
         return dict(reply, status=plan["status"], answer=plan["answer"])

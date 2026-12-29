@@ -38,6 +38,10 @@ class ResumeTest(unittest.TestCase):
             out = extract(EXAMPLE, FakeClient([], gpa=given[0], scale=given[1]))
             self.assertEqual((out["gpa"], out["gpa_scale"]), expected)
 
+    def test_정수로_읽은_학점도_소수로_저장한다(self):
+        out = extract("학점 4/4.5 SQL 강의", FakeClient([], gpa=4, scale=4.5))
+        self.assertEqual((out["gpa"], type(out["gpa"]), type(out["gpa_scale"])), (4.0, float, float))
+
     def test_인턴_기간은_코드가_센다(self):
         rows = [item("인턴", "한빛유통 데이터팀 인턴", start="2026-01", end="2026-02", duration="9개월")]
         self.assertEqual(extract(EXAMPLE, FakeClient(rows))["evidence"][0]["months"], 2)

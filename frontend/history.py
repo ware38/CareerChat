@@ -18,7 +18,7 @@ export default function({data, setStateValue}) {
             return;
         }
         const version = saved ? JSON.parse(saved).version : null;
-        if (version !== data.id && version !== data.previous) {
+        if (version !== data.id && ![].concat(data.previous).includes(version)) {
             send({error: "conflict"});
             return;
         }
@@ -63,10 +63,12 @@ def persist():
     state = st.session_state
     if state.get("storage_error") in ("conflict", "unavailable"):
         return
-    book = state.book
+    book, waiting = state.book, state.get("storage_request")
+    # 앞선 저장이 끝나기 전에 또 바뀌면 두 저장본 모두 이 탭이 쓴 것이다
+    previous = waiting["previous"] + [waiting["id"]] if waiting and waiting["op"] == "write" else [state.saved_version]
     version = uuid4().hex
     book["version"] = version
-    state.storage_request = dict(op="write", id=version, previous=state.saved_version,
+    state.storage_request = dict(op="write", id=version, previous=previous,
                                  value=json.dumps(book, ensure_ascii=False, allow_nan=False))
 
 

@@ -15,21 +15,30 @@ HEADER = "\n\n**부트캠프 · 인턴**\n"
 
 
 def _is_open(program, today):
-    """접수 마감 전이고 아직 시작하지 않은 과정."""
+    """지금 지원할 수 있는 과정. 접수 마감 전이거나, 마감일은 몰라도 개강 전이어야 한다."""
     end, start = program["recruit"][1], program["period"][0]
-    return bool(end) and end >= today and (start is None or start > today)
+    if start and start <= today:
+        return False
+    return end >= today if end else bool(start)
+
+
+def _is_recent(program, today):
+    """모집은 끝났지만 최근 1년 안에 모집해 다음 기수를 기다려 볼 만한 과정."""
+    last = program["recruit"][1] or program["period"][0]
+    return bool(last) and (date.fromisoformat(today) - date.fromisoformat(last)).days <= 365
 
 
 def recommend(steps, role="", *, career=None, today=None):
-    """[(과정, 도움이 되는 요건 이름들)]. 부족한 요건을 많이 채우는 과정, 모집 중인 과정 순서."""
+    """[(과정, 도움이 되는 요건 이름들)]. 지금 지원할 수 있는 과정만 고르고, 하나도 없을 때만 최근에 끝난 과정 하나를 안내한다."""
     today = (today or date.today()).isoformat()
 
     def rank(kind, score):
         rows = [(p, [s["name"] for s in steps if _mentions(p, s["name"])]) for p in PROGRAMS if p["kind"] == kind]
-        rows = [(score(p, covers), p, covers) for p, covers in rows]
-        rows = [r for r in rows if r[0]]
-        rows.sort(key=lambda r: (r[0], _is_open(r[1], today), r[1]["recruit"][1] or ""), reverse=True)
-        return [(p, covers) for _, p, covers in rows[:MAX_EACH]]
+        rows = sorted(((score(p, covers), p["recruit"][1] or "", p, covers) for p, covers in rows if score(p, covers)),
+                      key=lambda r: r[:2], reverse=True)
+        found = [(p, covers) for _, _, p, covers in rows]
+        return ([r for r in found if _is_open(r[0], today)][:MAX_EACH]
+                or [r for r in found if _is_recent(r[0], today)][:1])
 
     # 요건을 채우는 과정이 없으면 희망 직무와 관련된 과정을 찾는다
     camps = (rank("부트캠프", lambda p, covers: len(covers))
@@ -38,7 +47,8 @@ def recommend(steps, role="", *, career=None, today=None):
         return camps
     # 인턴은 희망 직무와 맞는지를 먼저 본다. 맞는 곳이 없으면 분야를 가리지 않는 일경험을 안내한다.
     interns = rank("인턴", lambda p, covers: len(covers) + 2 * _mentions(p, role))
-    return camps + (interns or [(p, []) for p in PROGRAMS if p.get("general")])
+    return camps + (interns or [(p, []) for p in PROGRAMS if p.get("general")
+                                and (_is_open(p, today) or _is_recent(p, today))])
 
 
 def _day(text):
@@ -46,15 +56,15 @@ def _day(text):
 
 
 def _line(program, covers, today):
-    start, end = program["recruit"]
+    end = program["recruit"][1]
     if _is_open(program, today):
-        when = f"**모집 중** (~{_day(end)})"
+        when = f"**모집 중** (~{_day(end)})" if end else f"**{_day(program['period'][0])} 개강** (접수 마감은 공식 안내에서 확인)"
     elif end and end >= today:
         when = f"이미 시작한 과정, 접수 ~{_day(end)}"
     elif end:
-        when = f"지난 모집 {_day(start) if start else ''}~{_day(end)}"
+        when = f"모집 종료 (~{_day(end)}), 다음 기수 확인"
     else:
-        when = "지난 모집 일정은 공식 안내에서 확인"
+        when = "모집 종료, 다음 기수 확인"
     helps = "도움 되는 요건: " + ", ".join(covers) if covers else "희망 직무와 관련된 과정"
     if program.get("general"):
         helps = "분야를 가리지 않고 지원 가능"
@@ -68,7 +78,7 @@ def describe(rows, today=None):
         return ""
     today = (today or date.today()).isoformat()
     return (HEADER + "\n".join(_line(p, covers, today) for p, covers in rows)
-            + "\n\n지난 모집을 참고한 추천이에요. 다음 모집 시기와 지원 자격은 공식 안내에서 꼭 확인하세요.")
+            + "\n\n모집 일정은 바뀔 수 있어요. 접수 기간과 지원 자격은 공식 안내에서 꼭 확인하세요.")
 
 
 if __name__ == "__main__":
