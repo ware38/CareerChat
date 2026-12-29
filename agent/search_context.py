@@ -3,7 +3,7 @@ import re
 
 from agent.tools import LookupFilters, Search, Summary
 from rag.occupations import ROLE_LABELS, SPECIALTIES
-from rag.profile import CERTIFICATE, skill_key
+from rag.profile import CERTIFICATE, TECH, skill_key
 from rag.regions import AREA, region_text
 
 FILTERS = set(LookupFilters.model_fields)
@@ -29,6 +29,22 @@ def interest_scope(message):
     return {"location": area[1], "role": role[1]}
 
 
+def _require_term(args, changes, message, field, token):
+    """공고에 요구한 단어 한 번을 사용자 이력으로도 저장하지 않는다."""
+    key = skill_key(token)
+    terms = args.setdefault(field, [])
+    if key not in {skill_key(t) for t in terms}:
+        if len(terms) >= 10:
+            return
+        terms.append(token)
+    if skill_key(args.get("query", "")) == key:
+        args["query"] = ""
+    if message.casefold().count(token.casefold()) == 1:
+        for name in ("certificates", "skills"):
+            if name in changes:
+                changes[name] = [v for v in changes[name] if skill_key(v) != key]
+
+
 def _certificate_filters(args, changes, message):
     # '정보처리기사 우대'는 공고의 요건이다. 사용자 보유 사실은 따로 밝혀야 한다.
     for cert in CERTIFICATE.finditer(message):
@@ -36,23 +52,46 @@ def _certificate_filters(args, changes, message):
         kind = re.match(r"\s*(?:자격증)?(?:을|를|이|가)?\s*(?:있으면\s*)?(우대|필수)", tail)
         if not kind or re.match(r"\s*(?:아닌|아니|아님|말고|제외|빼|해제)", tail[kind.end():]):
             continue
-        token = cert.group()
-        key = skill_key(token)
         args["requirement_type"] = "preferred" if kind[1] == "우대" else "required"
-        if len(args.get("certificates", [])) < 10 and key not in {skill_key(c) for c in args.get("certificates", [])}:
-            args.setdefault("certificates", []).append(token)
-        if skill_key(args.get("query", "")) == key:
-            args["query"] = ""
-        if message.casefold().count(token.casefold()) == 1:
-            for field in ("certificates", "skills"):
-                if field in changes:
-                    changes[field] = [v for v in changes[field] if skill_key(v) != key]
+        _require_term(args, changes, message, "certificates", cert.group())
         # 보유 기술을 모두 우대해야 하는 공고로 바뀌지 않도록 한다.
         owned = {skill_key(s) for s in changes.get("skills", [])}
         if args.get("skills"):
-            args["skills"] = [s for s in args["skills"] if skill_key(s) not in owned | {key}]
+            args["skills"] = [s for s in args["skills"] if skill_key(s) not in owned | {skill_key(cert.group())}]
             if not args["skills"]:
                 args.pop("skills")
+
+
+def _skill_filters(args, changes, message):
+    """‘SQL을 쓰는 공고’처럼 명확한 조건만 복원한다. 단순 관심사와 이력은 의미 검색에 남긴다."""
+    clear = args.get("clear", [])
+    if "skills" in clear or re.search(r"제외|빼고|말고|해제|풀어|아닌|아니|아님|대신|않는", message):
+        return
+    # skills는 AND 조건이므로 선택형 나열을 임의로 필수 조건으로 바꾸지 않는다.
+    mentions = list(TECH.finditer(message))
+    if any(message[a.end():b.start()].strip().casefold() in ("또는", "혹은", "이나", "나", "/", "or")
+           for a, b in zip(mentions, mentions[1:])):
+        return
+    group = []
+    end = 0
+    for match in mentions:
+        # 'SQL과 Python을 쓰는'은 두 기술 모두, 'SQL을 배웠고 Python을 쓰는'은 Python만.
+        if message[end:match.start()].strip() not in ("과", "와", "및", ",", "·", "&"):
+            group = []
+        group.append(match.group())
+        end = match.end()
+        target = re.match(
+            r"\s*[을를이가은는]?\s*(?:(필수|우대)|쓰는|다루는|"
+            r"(?:사용|활용)(?:하는|(?=\s*(?:공고|직무|포지션|기업|회사)))|"
+            r"(?:요구|명시|언급)(?:하는|한|된))",
+            message[end:],
+        )
+        if not target or re.match(r"\s*(?:경험|사람|프로젝트|개발자(?:예요|입니다|야|인데))", message[end + target.end():]):
+            continue
+        if target[1] and "requirement_type" not in clear:
+            args["requirement_type"] = "preferred" if target[1] == "우대" else "required"
+        for token in group:
+            _require_term(args, changes, message, "skills", token)
 
 
 def _check_scope(args, message):
@@ -62,6 +101,13 @@ def _check_scope(args, message):
     text = region_text(message)
     roles = list(ROLE_WORD.finditer(text))
     clear = args.get("clear", [])
+    intern = re.search(
+        r"(채용\s*연계형?|일반)?\s*인턴(?:십)?\s*"
+        r"(?:만\s*(?=$|[.!?]|보여|찾아|추천|검색|남겨|골라)|(?:채용\s*)?공고|포지션)", text)
+    if (intern and "employment_type" not in clear
+            and not re.search(r"정규직|계약직|체험형|전환형|또는|혹은", text)):
+        kind = {None: "인턴", "일반": "일반 인턴"}.get(intern[1], "채용연계형 인턴")
+        args.setdefault("filters", {})["employment_type"] = kind
     if (len(roles) == 1 and "role" not in clear and args.get("skill") != roles[0][1]
             and re.match(r"\s*(?:(?:신입|경력)직?\s*)?(?:채용\s*)?공고", text[roles[0].end():])):
         role = roles[0][1]
@@ -124,6 +170,7 @@ def check_search_request(args, message):
                 changes["projects"] = [part.strip()]
                 break
     _certificate_filters(args, changes, message)
+    _skill_filters(args, changes, message)
     if changes.get("certificates") and not re.search(r"우대|필수|명시|요구|조건|가점", message):
         args.pop("requirement_type", None)
     changes = {k: v for k, v in changes.items() if v != []}

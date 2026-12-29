@@ -107,6 +107,70 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(args["filters"], {"location": "영남권", "role": "백엔드"})
         self.assertEqual(args["query"], "Java")
 
+    def test_intern_followup_keeps_only_previous_ids_and_preserves_subtype(self):
+        from agent.dialog import Dialog
+
+        d = Dialog(chat, None, None)
+        self.jobs.search_jobs.return_value = [dict(SOURCE, posting_job_id=i) for i in (1, 2, 4, 6, 11)]
+        self.tool("search_jobs", filters={"location": "수도권", "career": "신입"})
+        self.answer("수도권 신입 목록")
+        d.ask("수도권 신입 공고 찾아줘")
+        for query, kind in [("그중에서 인턴만 보여줘", "인턴"), ("채용 연계형 인턴만", "채용연계형 인턴")]:
+            self.tool("search_jobs", mode="within_results", filters={"employment_type": "인턴"})
+            self.answer("목록 필터링")
+            d.ask(query)
+            args = self.jobs.search_jobs.call_args.kwargs
+            self.assertEqual(args["within_ids"], [1, 2, 4, 6, 11])
+            self.assertEqual(args["filters"], dict(location="수도권", career="신입", employment_type=kind))
+
+    def test_sql_usage_is_a_job_condition_even_when_missing_from_tool(self):
+        from agent.dialog import Dialog
+
+        d = Dialog(chat, None, None)
+        self.jobs.search_jobs.return_value = [dict(SOURCE, role="백엔드 개발자")]
+        self.tool("search_jobs", filters={"role": "데이터 분석", "location": "서울", "career": "신입"})
+        reply = d.ask("서울에서 SQL을 쓰는 신입 데이터 분석 공고 3개 찾아줘")["reply"]
+        args = self.jobs.search_jobs.call_args.kwargs
+        self.assertEqual((args["skills"], args["top_k"]), (["SQL"], 3))
+        self.assertNotIn("requirement_type", args)
+        self.assertEqual(reply["related_job_ids"], [42])
+        self.assertEqual(d.profile["skills"], [])
+        self.tool("search_jobs", mode="refine", add_locations=["경기"])
+        d.ask("경기도까지 포함해줘")
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["skills"], ["SQL"])
+        self.tool("search_jobs", mode="refine", clear=["skills"])
+        d.ask("SQL 조건 해제해줘")
+        self.assertNotIn("skills", self.jobs.search_jobs.call_args.kwargs)
+
+    def test_explicit_skills_repair_incorrect_profile_without_changing_topic(self):
+        from agent.search_context import check_search_request
+
+        args = dict(query="SQL", profile_update={"skills": ["Java", "SQL"]})
+        check_search_request(args, "Java를 배웠어. SQL을 사용하는 회사 찾아줘")
+        self.assertEqual(args, dict(query="", skills=["SQL"], profile_update={"skills": ["Java"]}))
+        args = dict(query="백엔드", skills=["python"])
+        check_search_request(args, "Python과 SQL을 필수로 요구하는 백엔드 공고")
+        self.assertEqual(args, dict(query="백엔드", skills=["python", "SQL"], requirement_type="required"))
+        args = {}
+        check_search_request(args, "JavaScript 우대 공고")
+        self.assertEqual(args, dict(skills=["JavaScript"], requirement_type="preferred"))
+        args = {}
+        check_search_request(args, "SQL 사용 공고 찾아줘")
+        self.assertEqual(args, dict(skills=["SQL"]))
+
+    def test_interests_experience_and_alternatives_are_not_hard_filters(self):
+        from agent.search_context import check_search_request
+
+        for message in ("신입 SQL 공고", "SQL을 쓸 줄 알아. 맞춤 추천해 줘", "Python을 사용한 경험이 있어",
+                        "SQL을 공부하고 싶어", "SQL 또는 Python을 쓰는 공고", "SQL 우대는 제외해 줘",
+                        "SQL 사용 가능", "SQL은 필수 아님", "SQL을 쓰는 개발자인데 내게 맞는 공고 알려 줘",
+                        "인턴만 해봤어. 취업하고 싶어", "인턴 경험이 있어", "인턴이면 좋겠어", "인턴 공고 빼고"):
+            with self.subTest(message=message):
+                args = {}
+                check_search_request(args, message)
+                self.assertNotIn("skills", args)
+                self.assertNotIn("employment_type", args.get("filters", {}))
+
     def test_explicit_job_track_survives_a_missing_filter(self):
         self.jobs.search_jobs.return_value = [dict(SOURCE, role="서버 개발자")]
         for message, expected in [

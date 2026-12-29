@@ -12,7 +12,7 @@ class Filters(Arguments):
     role: str | None = Field(default=None, description="사용자가 쓴 직무명을 그대로 복사. 직무명 뒤에 '가', '직', '개발자' 등을 덧붙이지 않는다")
     location: str | None = Field(default=None, description="근무 지역 원문. 수도권, 영남, 경상, 전라, 호남, 충청권 등은 그대로 유지하고 여러 곳은 쉼표로 연결한다.")
     career: Literal["신입", "경력"] | None = None
-    employment_type: str | None = None
+    employment_type: str | None = Field(None, description="인턴은 채용연계형 포함. 구체적으로 지정하면 '채용연계형 인턴' 또는 '일반 인턴'으로 구분")
     company_size: str | None = Field(default=None, description="기업 규모·유형. 공공기관, 공기업도 이 필드에 넣는다")
     sector: str | None = Field(default=None, description="산업 분야. 예: 금융, 유통")
 
@@ -73,7 +73,7 @@ class Search(Lookup):
     clear: list[Literal["location", "role", "career", "experience_years", "employment_type",
                         "company_size", "sector", "query", "certificates", "skills", "requirement_type"]] | None = None
     certificates: list[Term] | None = Field(None, min_length=1, max_length=10, description="공고에 명시되어야 하는 자격증. 보유 자격증과 구분")
-    skills: list[Term] | None = Field(None, min_length=1, max_length=10, description="명시적으로 언급되어야 하는 기술명")
+    skills: list[Term] | None = Field(None, min_length=1, max_length=10, description="공고 요건에 모두 있어야 하는 기술. 'SQL을 쓰는 공고'는 ['SQL']. 본인 기술은 profile_update.skills")
 
     query: str = Field(default="", description="업무·기술 검색어. 지정하지 않았으면 생략")
     top_k: int = Field(default=5, ge=1, le=20)

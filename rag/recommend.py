@@ -9,6 +9,12 @@ from rag.chat.intent import role_key
 ALIASES = {"location": "region", "career": "track", "employment_type": "employment",
            "experience_years": "years"}
 SPECIALTY_NAMES = {role_key(name): name for name in SPECIALTIES}
+INTERN_TYPES = {
+    "인턴": ("인턴", "채용연계형 인턴"),
+    "일반인턴": ("인턴",),
+    "채용연계인턴": ("채용연계형 인턴",),
+    "채용연계형인턴": ("채용연계형 인턴",),
+}
 
 
 def conditions(filters=None, profile=None):
@@ -40,8 +46,11 @@ def eligible(row, filters):
     if track in ("신입", "경력") and row.get("career") in ("신입", "경력") and row["career"] != track:
         return False
     employment = filters.get("employment", "전체")
-    if employment != "전체" and row["employment_type"] != employment:
-        return False
+    # 포괄적인 인턴 요청만 두 유형을 허용한다. 직무명이나 본문의 인턴 경험은 보지 않는다.
+    if employment != "전체":
+        key = "".join(employment.split()).replace("인턴십", "인턴")
+        if row["employment_type"] not in INTERN_TYPES.get(key, (employment,)):
+            return False
     region = filters.get("region", "전국")
     if not filters.get("prefer") and not matches(row["location"], region):
         return False

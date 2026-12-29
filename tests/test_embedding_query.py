@@ -15,6 +15,34 @@ class EmbeddingQueryTest(unittest.TestCase):
         self.candidates = self.enterContext(patch.object(jobs, "candidates", return_value=[]))
         self.embed = self.enterContext(patch.object(jobs.vectors, "query_vector", return_value=("demo", [1])))
 
+    def test_employment_scope_for_interns(self):
+        from rag.recommend import conditions, eligible
+
+        types = ["인턴", "채용연계형 인턴", "정규직", "계약직", "기타", None]
+        for name, expected in [("인턴", types[:2]), ("인턴십", types[:2]),
+                               ("채용 연계형인턴", types[1:2]), ("채용 연계 인턴", types[1:2]),
+                               ("일반 인턴", ["인턴"]), ("정규직", ["정규직"]), ("전체", types)]:
+            with self.subTest(name=name):
+                scope = conditions({"employment_type": name})
+                self.assertEqual([t for t in types if eligible(dict(employment_type=t, location="서울"), scope)], expected)
+
+    def test_exact_skill_is_applied_before_limit_even_for_related_jobs(self):
+        def row(jid, role, text, score, kind="required"):
+            req = dict(kind=kind, evidence=text, similarity=score)
+            return dict(posting_job_id=jid, role=role, requirements=[req])
+
+        self.candidates.return_value = [
+            row(1, "데이터 분석가", "NoSQL, MySQL, PostgreSQL, SQLD", .98),
+            row(2, "백엔드 개발자", "SQL 사용", .65),
+            row(3, "DBA", "SQL 활용", .72, "preferred"),
+        ]
+        def lookup(**kwargs):
+            return jobs.search_jobs("", {"role": "데이터 분석"}, skills=["SQL"], top_k=1, **kwargs)
+
+        self.assertEqual(lookup()[0]["excerpt"], "[우대] SQL 활용")
+        self.assertEqual(lookup(requirement_type="required")[0]["posting_job_id"], 2)
+        self.assertEqual(lookup(within_ids=[1]), [])
+
     def test_role_group_before_limit_preserves_similarity_and_scope(self):
         self.candidates.return_value = [
             dict(posting_job_id=i, role=name, requirements=[dict(similarity=sim)])
