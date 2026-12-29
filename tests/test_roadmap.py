@@ -13,7 +13,8 @@ from agent.certificates import find_certificates, get_schedules, parse_schedule,
 from agent.materials import search
 from agent.roadmap import build_roadmap
 from agent.analysis import analyze_skills
-from agent.learning import _advance
+from agent.learning import _advance, continue_learning
+from agent.simulate import score
 
 SOURCE = {"posting_job_id": 101, "company": "예시기업", "role": "데이터 분석"}
 def check(name, result, kind="required", evidence=None):
@@ -78,6 +79,96 @@ class RoadmapTest(unittest.TestCase):
     def test_모두_충족이면_빈_계획(self):
         out = offline(analysis(check("SQL", "met")))
         self.assertEqual((out["status"], out["steps"]), ("ok", []))
+
+    def test_personal_conditions_only_use_the_original_notice(self):
+        notice = "국가유공자 및 장애인 등 취업보호대상자는 관계 법령에 따라 우대합니다."
+        for result in ("unknown", "unmet"):
+            with self.subTest(result=result):
+                data = analysis(check("기타 우대", result, "preferred", notice))
+                before = json.dumps(data)
+                client = FakeClient()
+                with patch("agent.roadmap.search") as materials, patch("agent.roadmap.recommend") as courses:
+                    out = build_roadmap(data, {}, client=client)
+                self.assertEqual(json.dumps(data), before)
+                self.assertEqual(out["steps"], [dict(order=1, action="확인", name=notice)])
+                self.assertIn(notice, out["answer"])
+                self.assertNotIn("연습", out["answer"])
+                self.assertEqual(out["certificates"], [])
+                self.assertFalse(client.calls)
+                materials.assert_not_called()
+                courses.assert_not_called()
+
+    def test_only_trainable_requirements_go_to_the_model_and_programs(self):
+        technical = "SQL 튜닝, 성능 분석 및 장애 대응을 경험해 본 분"
+        data = analysis(check(technical, "unknown", "preferred"),
+                        check("국가 보훈 대상자 및 장 애 인 우대", "unmet", "preferred"),
+                        check("고용촉진지원금 대상자", "unknown", "preferred"))
+        client = FakeClient(text('{"1":"SQL 쿼리 실행 계획을 비교해 보세요."}'))
+        with patch("agent.roadmap.recommend", return_value=[]) as courses:
+            out = build_roadmap(data, {}, client=client)
+        sent = json.loads(client.calls[0]["input"])["steps"]
+        self.assertEqual([s["name"] for s in sent], [technical])
+        self.assertEqual([s["name"] for s in courses.call_args.args[0]], [technical])
+        self.assertIn("실행 계획", out["answer"])
+        self.assertIn("공고에서 직접 확인", out["answer"])
+        self.assertNotIn("지원금", str(out["certificates"]))
+
+    def test_mixed_preference_keeps_the_certificate_and_separates_availability(self):
+        data = analysis(check("SQLD 자격증 보유, 인근 거주자, 즉시 출근 가능자", "unmet", "preferred"))
+        out = offline(data)
+        self.assertEqual([c["name"] for c in out["certificates"]], ["SQLD"])
+        self.assertEqual([s["name"] for s in out["steps"] if s["action"] == "보완"], ["SQLD 자격증 보유"])
+        self.assertIn("인근 거주자", out["answer"])
+        self.assertIn("즉시 출근", out["answer"])
+
+    def test_real_work_is_not_a_personal_status(self):
+        for skill in ("장애인 접근성 기능 개발 경험", "개인정보보호 관련 법령 지식",
+                      "장애인의 웹 접근성 개선 경험", "차량 통신 프로토콜 이해",
+                      "해외 출장·글로벌 이벤트 지원 경험", "보훈 시스템 개발 경험"):
+            with self.subTest(skill=skill):
+                out = offline(analysis(check(skill, "unmet", "preferred")))
+                self.assertEqual(out["steps"], [dict(order=1, action="보완", name=skill)])
+
+    def test_notice_phrasing_and_location_lists_do_not_create_study_tasks(self):
+        for notice in ("관계 법령에 따라 장애인을 우대합니다.", "등록 장애인에 한함", "장애인 지원자 우대",
+                       "장애인만 지원 가능", "장애인, 관련 법령에 따라 우대",
+                       "부산시남구,수영구 거주자 우대", "장기근무, 즉시 출근",
+                       "해외출장, 지방출장 가능자", "인근 거주자 (평택시 안중, 포승, 청북 등)"):
+            with self.subTest(notice=notice):
+                out = offline(analysis(check(notice, "unmet", "preferred")))
+                self.assertEqual(out["steps"], [dict(order=1, action="확인", name=notice)])
+
+    def test_required_status_preserves_checks_and_indexes_without_changing_skill_score(self):
+        profile = {"skills": ["Python"]}
+        data = self.analyze(profile, "등록 장애인에 한함", "Python 개발 경험")
+        self.assertEqual(len(data["checks"]), 2)
+        self.assertEqual([(u["check_index"], u["score"]) for u in data["fit"]["items"]], [(1, 50)])
+        self.assertEqual(score(data["checks"], profile), ([("Python 개발 경험", 50)], 50.0))
+        self.assertEqual([s["action"] for s in offline(data, profile)["steps"]], ["보완", "확인"])
+
+    def test_resuming_old_personal_question_skips_to_the_next_skill(self):
+        notice = check("보훈대상자", "unknown", "preferred")
+        skill = check("SQL 튜닝 경험", "unknown", "preferred")
+        state = dict(stage="check", question=notice, job_id=101, career=None, answers=[])
+        data = analysis(notice, skill)
+        with patch("agent.learning.analyze_skills", return_value=dict(data, fit={"items": []})):
+            reply = continue_learning("네", {"_learning": state}, 101)
+        self.assertEqual(state["answers"], [])
+        self.assertEqual(state["question"], skill)
+        self.assertIn("SQL 튜닝", reply["answer"])
+
+    def test_learning_does_not_ask_for_personal_status_or_study_time(self):
+        for result in ("unknown", "unmet"):
+            with self.subTest(result=result):
+                state = dict(stage="start", job_id=101, career=None, answers=[])
+                data = analysis(check("취업 지원 대상자", result, "preferred"))
+                with patch("agent.learning.analyze_skills", return_value=dict(data, fit={"items": []})):
+                    reply = _advance({"_learning": state})
+                self.assertEqual(state["stage"], "done")
+                self.assertNotIn("question", state)
+                self.assertFalse(state["answers"])
+                self.assertIn("공고", reply["answer"])
+                self.assertEqual(reply["checks"], data["checks"])
 
     def test_가진_자격증은_추천하지_않는다(self):
         data = analysis(check("SQL", "unmet"), check("정보처리기사", "unmet", "preferred"))

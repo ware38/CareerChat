@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from agent.conditions import (
     DURATION, TRAINING, UNCERTAIN, certificate_key, compare_qualification, has_certificate_requirement,
-    project_clauses, training_only,
+    project_clauses, split_personal_condition, training_only,
 )
 from rag.competencies import split_evidence
 from rag.skill_match import Requirement, matches, matches_context, parse, requirement
@@ -252,6 +252,9 @@ def _fit_checks(checks):
     units = {}
     for index, check in enumerate(checks):
         if check["kind"] != "required":
+            continue
+        check, _ = split_personal_condition(check)
+        if check is None:
             continue
         text = _clean(check["evidence"])
         # 연수는 자격 판정에 남겨 두고, 같은 문장에 명시된 기술 작업은 별도로 평가한다.

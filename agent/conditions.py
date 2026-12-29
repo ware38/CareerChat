@@ -6,6 +6,51 @@ from rag.profile import CERTIFICATE, skill_key
 # '4년제'와 '2027년 졸업'은 업무 수행 기간이 아니다.
 DURATION = re.compile(r"(?<!\d)(?:\d{1,2}\s*년(?!제|도)|\d{1,3}\s*개\s*월)")
 
+# '장애 대응', '장애인 접근성 개발', '보훈 시스템 개발'은 업무로 남긴다.
+_PERSONAL = re.compile(
+    r"국가유공자|(?:국가)?보훈(?:보상)?대상|취업(?:보호|지원)대상|고용촉진(?:지원|장려)금대상|"
+    r"장애인(?=$|[·ㆍ,;/.()：:]|및|또는|등|은|이신|인경우|을?우대|에한|만지원|지원자|전형|"
+    r"복지카드|등록|증명|가점|특별채용|여부|관련법(?:령|규)에)"
+)
+_AVAILABILITY = re.compile(
+    r"거주자|근거리(?:통근|출퇴근)|(?:자차|자가용|차량)(?:소지|소유|보유|이동|출퇴근)|"
+    r"(?:근무|입사|출근|통근|출퇴근|운전|출장)(?:이)?가능|즉시출근|장기근속자|병역특례"
+)
+
+
+def split_personal_condition(check):
+    """분석 원문은 보존하고 학습에 쓸 요건과 본인이 확인할 문구를 구분한다."""
+    def personal(text):
+        compact = "".join(text.split())
+        return _PERSONAL.search(compact) or (check["kind"] == "preferred" and _AVAILABILITY.search(compact))
+
+    text = check["evidence"] or check["name"]
+    if not personal(text):
+        return check, ""
+    text = " ".join(text.split())
+    # 선택 조건을 쪼개면 한쪽이 필수 과제처럼 보일 수 있다.
+    if re.search(r"또는|혹은|중\s*(?:하나|택)", text):
+        return None, text
+    work, notices = [], []
+    compact = "".join(text.split())
+    for part in re.split(r"(?:[,，;]|\s+및\s+)(?![^()]*\))", text):
+        part = part.strip()
+        if not part:
+            continue
+        # '남구, 수영구 거주자'와 '해외출장, 지방출장 가능자'는 끝말을 공유한다.
+        place = "거주자" in compact and re.fullmatch(r"[가-힣]+[시군구동]", part)
+        availability = re.fullmatch(r"(?:국내외?|해외|지방)출장|장기근무", "".join(part.split()))
+        # '장애인, 관련 법령에 따라 우대'의 뒷부분도 같은 안내다.
+        legal = re.match(r"(?:관계|관련)?법(?:령|률|규)?에(?:따|의)", "".join(part.split()))
+        if personal(part) or place or availability or legal:
+            notices.append(part)
+        else:
+            work.append(part)
+    if not work or not notices:
+        return None, text
+    skill = ", ".join(work)
+    return dict(check, name=skill, evidence=skill), ", ".join(notices)
+
 
 def certificate_key(name):
     """SQLD (SQL 개발자)와 SQLD의 표기를 통일한다."""

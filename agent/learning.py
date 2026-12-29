@@ -2,6 +2,7 @@
 import re
 
 from agent.analysis import ASK_CAREER, analyze_skills, make_reply
+from agent.conditions import split_personal_condition
 from agent.profile import describe_search, personalized_search, search_profile
 
 
@@ -196,7 +197,18 @@ def _advance(profile):
     done = {u["check_index"] for u in units}
     done.difference_update(u["check_index"] for u in units
                            if u["score"] < 100 or u["review"] or u["duration"])
-    remaining = [check for i, check in enumerate(reply["checks"]) if i not in done]
+    # 원문 전체에 네/아니요로 답하므로 개인 자격이 섞인 문구도 채팅으로 묻지 않는다.
+    remaining = []
+    has_notice = False
+    needs_practice = False
+    for i, check in enumerate(reply["checks"]):
+        work, notice = split_personal_condition(check)
+        if notice and check["result"] != "met":
+            has_notice = True
+        if work and check["result"] == "unmet":
+            needs_practice = True
+        if not notice and i not in done:
+            remaining.append(check)
     if not state.get("skip_rest"):
         for check in sorted(remaining, key=lambda c: c["kind"] != "required"):
             if check["result"] == "unknown" and check not in state["answers"]:
@@ -204,15 +216,18 @@ def _advance(profile):
                 reply["answer"] = _question(check)
                 return reply
 
-    if any(c["result"] == "unmet" for c in reply["checks"]):
+    if needs_practice:
         if "hours" not in state:
             state["stage"] = "hours"
             reply["answer"] = "일주일에 몇 시간 공부할 수 있나요? 예: 주 3시간. 아직 모르면 ‘건너뛰기’라고 해 주세요."
             return reply
         reply = _finish(dict(reply, fit=fit), profile, state["hours"])
         reply.pop("fit", None)
-    elif any(c["result"] == "unknown" for c in remaining):
-        reply["answer"] += "\n건너뛴 요건은 확인 필요로 남겼어요."
+    else:
+        if any(c["result"] == "unknown" for c in remaining):
+            reply["answer"] += "\n건너뛴 요건은 확인 필요로 남겼어요."
+        if has_notice:
+            reply["answer"] += "\n개인 자격과 근무 여건은 공고에서 직접 확인해 주세요. 채팅에 입력할 필요는 없어요."
     state["stage"] = "done"
     return reply
 
@@ -276,6 +291,9 @@ def continue_learning(message, profile, job_id):
         if not track:
             return make_reply("ok", "지원할 전형을 ‘신입’ 또는 ‘경력’으로 알려 주세요.")
         profile["career"] = state["career"] = track
+    elif state["stage"] == "check" and split_personal_condition(state["question"])[1]:
+        # 저장된 이전 상담에 남은 개인 자격 질문은 답변으로 기록하지 않는다.
+        state.pop("question")
     elif state["stage"] == "check" and "".join(message.split()) == "나머지건너뛰기":
         state["skip_rest"] = True
         state.pop("question")

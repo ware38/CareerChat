@@ -4,7 +4,7 @@ import os
 import re
 
 from agent.certificates import find_certificates, get_schedules, related_certificates
-from agent.conditions import DURATION
+from agent.conditions import DURATION, split_personal_condition
 from agent.materials import search
 from agent.fit import ELIGIBILITY, assess_fit
 from agent.programs import describe, recommend
@@ -34,8 +34,14 @@ def _plan_checks(analysis, profile):
     for unit in fit["items"]:
         groups.setdefault(unit["check_index"], []).append(unit)
 
-    todo = []
+    todo, notices = [], []
     for index, check in enumerate(checks):
+        work, notice = split_personal_condition(check)
+        if notice and check["result"] != "met":
+            notices.append(("필수" if check["kind"] == "required" else "우대", notice))
+        if work is None:
+            continue
+        check = work
         units = groups.get(index)
         if not units or check["kind"] != "required" or check["result"] == "unmet":
             todo.append(check)
@@ -55,7 +61,7 @@ def _plan_checks(analysis, profile):
                 todo.append(dict(part, result="unmet"))
             else:
                 todo.append(part)
-    return todo
+    return todo, notices
 
 
 def _make_steps(checks):
@@ -178,16 +184,24 @@ def build_roadmap(analysis: dict, profile: dict, *, client=None) -> dict:
     checks = analysis["checks"]
     if len(analysis["sources"]) != 1 or not checks:
         return dict(out, status="no_data", answer="먼저 포지션 한 건의 요건을 분석해 주세요.")
-    checks = _plan_checks(analysis, profile)
+    checks, notices = _plan_checks(analysis, profile)
     steps = _make_steps(checks)
-    if not steps:
+    if not steps and not notices:
         return dict(out, answer="현재 확인된 보완 항목이 없습니다. 지원 전에 공고 원문을 한 번 더 확인하세요.")
-    client = client or _default_client()
     certificates = [row for name in _pick_certificates(checks, profile)
                     for row in get_schedules(name)]
     trainable = [s for s in steps if not _fixed_check(s)]
-    materials = _pick_materials(trainable, client)
+    materials = {}
+    if trainable:
+        client = client or _default_client()
+        materials = _pick_materials(trainable, client)
     answer = _advice(client, steps, checks, profile, materials) + _links(materials)
+    if notices:
+        lines = ["**공고에서 직접 확인할 조건**", "해당 여부와 필요한 증빙은 공고 원문에서 확인해 주세요."]
+        for kind, notice in notices:
+            lines.append(f"- {kind} · {notice}")
+            steps.append(dict(order=len(steps) + 1, action="확인", name=notice))
+        answer = (answer + "\n\n" + "\n".join(lines)).strip()
     if trainable:
         answer += describe(recommend(trainable, analysis["sources"][0].get("role") or "", career=profile.get("career")))
     # 점수 근거는 조언에만 쓰고 화면으로 내보내는 steps는 v3 규격을 유지한다.
