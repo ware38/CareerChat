@@ -30,8 +30,8 @@ def load_input():
 
 
 def show_checks(checks):
-    st.table([{"구분": "필수" if c["kind"] == "required" else "우대", "조건": c["name"],
-               "결과": RESULT[c["result"]], "공고 근거": c["evidence"]} for c in checks])
+    st.table([{"구분": "필수" if c["kind"] == "required" else "우대", "조건": " ".join(c["name"].split()),
+               "결과": RESULT[c["result"]], "공고 근거": " ".join(c["evidence"].split())} for c in checks])
 
 
 def show_certificates(rows):

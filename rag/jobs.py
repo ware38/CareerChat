@@ -162,7 +162,11 @@ def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
         best = row.pop("best")
         if row["similarity"] is None:
             row.pop("similarity")
-            row["excerpt"] = " / ".join(q["evidence"] for q in requirements)
+            # 원문 내부의 줄바꿈과 실제 요건 사이의 구분을 분리한다.
+            labels = {"required": "필수", "preferred": "우대"}
+            row["excerpt"] = "\n".join(
+                f"[{labels[q['kind']]}] {' '.join(q['evidence'].split())}" for q in requirements
+            )
         else:
-            row["excerpt"] = best["evidence"]
+            row["excerpt"] = " ".join(best["evidence"].split())
     return rows

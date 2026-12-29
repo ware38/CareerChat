@@ -1,4 +1,5 @@
 """C 담당. 공통 채팅 화면. 추천 → 선택 → 분석 → 로드맵을 한 대화에서 잇는다."""
+import re
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -67,6 +68,18 @@ def profile_form(dialog):
     st.sidebar.caption("이 대화에서만 쓰고 저장하지 않아요. 연락처는 입력하지 마세요.")
 
 
+def show_excerpt(excerpt):
+    # 상세 조회의 [공통 · 필수]와 검색의 [필수] 등 실제 항목 경계만 유지한다.
+    parts = re.split(r"\n(?=\[(?:[^\]\n]+ · )?(?:필수|우대)\])", excerpt)
+    lines = [" ".join(part.split()) for part in parts if part.strip()]
+    if not lines:
+        return
+    st.text("\n".join(lines[:3]))
+    if len(lines) > 3:
+        with st.expander(f"나머지 지원 요건 {len(lines) - 3}개 보기"):
+            st.text("\n".join(lines[3:]))
+
+
 def show_jobs(rows, dialog, latest):
     for i, row in enumerate(rows, 1):
         with st.container(border=True):
@@ -75,7 +88,7 @@ def show_jobs(rows, dialog, latest):
             st.caption(" · ".join(v or "미기재" for v in details))
             if row.get("similarity") is not None:
                 st.caption(f"검색어와 가장 가까운 요건 · 유사도 {row['similarity']:.3f}")
-            st.text(row["excerpt"])
+            show_excerpt(row["excerpt"])
             with st.container(horizontal=True):
                 if row["source_url"]:
                     st.link_button("공고 원문", row["source_url"])
@@ -107,7 +120,7 @@ def show_turn(turn, dialog, latest):
             for row in turn["references"]:
                 with st.container(border=True):
                     st.markdown(f"**{row['title']} · {row['header']}**")
-                    st.text(row["evidence"])
+                    st.text(" ".join(row["evidence"].split()))
                     if row["url"]:
                         st.link_button("원문 확인", row["url"])
         else:
