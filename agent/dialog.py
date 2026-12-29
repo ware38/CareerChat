@@ -7,7 +7,8 @@ from copy import deepcopy
 
 
 EMPTY_PROFILE = dict(major=None, gpa=None, gpa_scale=None, career=None, experience_years=None,
-                     skills=[], certificates=[], projects=[], preferences={})
+                     skills=[], certificates=[], projects=[], evidence=[], preferences={})
+TARGET = re.compile(r"목표\D{0,12}(\d{2,3})\s*(?:%|퍼센트|프로|점)")
 ORDER = {"첫": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
 
 
@@ -48,7 +49,7 @@ class Dialog:
     def reset(self):
         """새 대화. 이전 상태를 모두 지운다."""
         self.profile, self.jobs, self.job_id, self.turns = deepcopy(EMPTY_PROFILE), [], None, []
-        self.search_career = None
+        self.search_career, self.goal = None, 80
 
     def ask(self, message, *, action=None):
         """질문 하나를 처리하고 화면에 그릴 한 차례(turn)를 돌려준다."""
@@ -76,6 +77,10 @@ class Dialog:
             if track:
                 self.profile["career"] = track[1]
                 action = self.turns[-1]["awaiting_career"]
+        target = TARGET.search(message)
+        if target:
+            self.goal = min(100, max(50, round(int(target[1]) / 5) * 5))
+            action = action or (self.job_id and "roadmap")
         if not action:
             reply = self.chat(message, self.profile, self.job_id)
             action = reply.pop("action", None)
@@ -100,7 +105,7 @@ class Dialog:
                 turn["awaiting_career"] = action
         if action == "analyze" or analysis["status"] != "ok" or not analysis["checks"]:
             return reply
-        turn["analysis"] = analysis
+        turn["analysis"], turn["profile"] = analysis, deepcopy({k: v for k, v in profile.items() if not k.startswith("_")})
         plan = self.roadmap(analysis, {k: v for k, v in profile.items() if not k.startswith("_")})
         turn["plan"] = plan
         return dict(reply, status=plan["status"], answer=plan["answer"])

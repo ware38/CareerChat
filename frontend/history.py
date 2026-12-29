@@ -33,8 +33,8 @@ export default function({data, setStateValue}) {
 }
 """)
 
-FIELDS = ("profile", "turns", "jobs", "job_id", "search_career")
-PROFILE = ("major", "career", "experience_years", "skills", "certificates", "projects")
+FIELDS = ("profile", "turns", "jobs", "job_id", "search_career", "goal")
+PROFILE = ("major", "gpa", "gpa_scale", "evidence", "career", "experience_years", "skills", "certificates", "projects")
 
 
 def empty():
@@ -46,14 +46,15 @@ def restore(dialog, book):
     record = book["chats"].get(book["active"])
     if record:
         for field in FIELDS:
-            setattr(dialog, field, deepcopy(record[field]))
+            if field != "goal" or field in record:  # 목표가 생기기 전에 저장한 대화
+                setattr(dialog, field, deepcopy(record[field]))
     else:
         dialog.profile.update(deepcopy(book["profile"]))
 
 
 def snapshot(book, dialog, *, save_profile=False):
     if save_profile:
-        book["profile"] = {k: deepcopy(dialog.profile[k]) for k in PROFILE}
+        book["profile"] = {k: deepcopy(dialog.profile.get(k)) for k in PROFILE}
     if dialog.turns:
         key = book["active"] or uuid4().hex
         book["active"] = key

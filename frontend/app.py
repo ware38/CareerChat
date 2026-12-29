@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from frontend.chat import main
+from frontend import chat, resume  # noqa: E402
 
 st.set_page_config(page_title="CareerChat", page_icon="💬")
 st.html("""
@@ -19,4 +19,7 @@ st.html("""
 }
 </style>
 """)
-main()
+st.navigation([
+    st.Page(chat.main, title="상담", icon=":material/chat:", url_path="chat", default=True),
+    st.Page(resume.main, title="내 이력", icon=":material/badge:", url_path="resume"),
+], position="top").run()

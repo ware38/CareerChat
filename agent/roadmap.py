@@ -6,6 +6,7 @@ import re
 from agent.certificates import find_certificates, get_schedules, related_certificates
 from agent.materials import search
 from agent.fit import ELIGIBILITY, assess_fit
+from agent.programs import describe, recommend
 
 MAX_CERTIFICATES = 3
 MAX_MATERIALS = 4
@@ -185,6 +186,7 @@ def build_roadmap(analysis: dict, profile: dict, *, client=None) -> dict:
                     for row in get_schedules(name)]
     materials = _pick_materials([s for s in steps if not _fixed_check(s)], client)
     answer = _advice(client, steps, checks, profile, materials) + _links(materials)
+    answer += describe(recommend(steps, analysis["sources"][0].get("role") or "", career=profile.get("career")))
     # 점수 근거는 조언에만 쓰고 화면으로 내보내는 steps는 v3 규격을 유지한다.
     public_steps = [{k: step[k] for k in ("order", "action", "name")} for step in steps]
     return dict(out, answer=answer, steps=public_steps, certificates=certificates)
