@@ -25,6 +25,25 @@ class CompetencyTest(unittest.TestCase):
         self.assertEqual(fit.rate, 0.5)
         self.assertIsNone(assess_fit([dict(check, evidence="학력 대졸 이상")], {}).rate)
 
+    def test_active_certificates_use_max_score_per_skill(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from rag.jobs import certificate_scores
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE certification_scores(cert_id,cert_name,skill_id,score,status)")
+        db.executemany("INSERT INTO certification_scores VALUES (?,?,?,?,?)", [
+            ("sqld", "SQLD (SQL 개발자)", "sql", 50, "active"),
+            ("sqlp", "SQLP (SQL 전문가)", "sql", 100, "active"),
+            ("sqld", "SQLD (SQL 개발자)", "db", 100, "review"),
+            ("sqld", "SQLD (SQL 개발자)", "cs", 100, "excluded")])
+        with patch("rag.jobs.connect", return_value=nullcontext(db)):
+            self.assertEqual(certificate_scores(["sqld"]), {"sql": (50, "SQLD (SQL 개발자)")})
+            self.assertEqual(certificate_scores(["SQLD", "SQLP"])["sql"][0], 100)
+            self.assertEqual(certificate_scores(["SQL"]), {})
+
     def test_storage_no_duplicates_and_no_keyword_leakage(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

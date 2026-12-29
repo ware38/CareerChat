@@ -1,5 +1,6 @@
 """공통 검색 조건, 임베딩 검색어, 포지션별 유사도 순위."""
 import json
+import re
 from rag.regions import matches
 from database.connection import DEMO_DB
 from rag.occupations import role_match
@@ -84,5 +85,15 @@ def embedding_query(role, topic, skills=()):
     return " ".join(terms)
 
 
+DB_ROLE = re.compile(
+    r"(?<![a-z])(?:dba(?![a-z])|(?:db|데이터베이스|database)[ -]*(?:엔지니어|관리자|engineer|administrator))", re.I)
+
+
+def database_role(text):
+    return bool(DB_ROLE.search(text or ""))
+
+
 def title_matches(role, title):
+    if database_role(role) and database_role(title):
+        return True
     return any(role_match(part, title, role_key) for part in role.split(" / "))

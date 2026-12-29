@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-from rag.competencies import split_evidence
+from rag.competencies import codes, split_evidence
 
 
 @dataclass(frozen=True)
@@ -153,6 +153,32 @@ def _points(text, projects, certificates):
     return best
 
 
+def _knowledge(text, profile, projects):
+    """복합 요건의 기초 지식만 인정한다. 운영·구축 실적을 자격증으로 대체하지 않는다."""
+    if re.search(r"자격증|실무|경력|운영|구축|배포|마이그레이션|migration|장애|프로젝트|인턴", text):
+        return 0, ""
+    topics = set(codes(text))
+    if re.search(r"설계|백업|복구|보안|성능|관리", text):
+        topics.discard("db")
+    if not topics:
+        return 0, ""
+    partial = len(topics) > 1 or re.search(r"경험|설계|개발|구현|고급|숙련|전문|능숙", text)
+    best = (0, "")
+    for code in sorted(topics):
+        score, name = profile.get("_cert_scores", {}).get(code, (0, ""))
+        if score:
+            score = min(score, 50) if partial else score
+            if score > best[0]:
+                best = score, f"{name} · {code} 지식 인정"
+        if best[0] < 50 and any(
+            TRAINING.search(p) and not UNCERTAIN.search(p)
+            and not re.search(r"수강 안|수강하지|안 했|수강 못|수강할|수강하려|수강하고 싶", p)
+            and code in codes(p) for p in projects
+        ):
+            best = 50, f"{code} 관련 교육"
+    return best
+
+
 def _fit_checks(checks):
     for check in checks:
         if check["kind"] != "required":
@@ -179,5 +205,9 @@ def assess_fit(checks, profile):
             points, reason = 50, "인턴 참여 확인 · 결과물 확인 필요"
         elif points is None and check["result"] == "met" and re.search(r"경험|프로젝트|자격증", text):
             points, reason = 100, "해당 요건 충족 확인"
+        if points != 100 and check["result"] != "unmet" and (profile.get("_cert_scores") or projects):
+            knowledge, evidence = _knowledge(text, profile, projects)
+            if knowledge > (points or 0):
+                points, reason = knowledge, evidence
         items.append(Competency(check["name"], points, reason))
     return JobFit(items)

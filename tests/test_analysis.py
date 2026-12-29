@@ -28,6 +28,9 @@ class AnalysisTest(unittest.TestCase):
                 requirement("Python 프로젝트 경험", "preferred"),
             ],
         }
+        mapping = patch("rag.jobs.certificate_scores", return_value={})
+        mapping.start()
+        self.addCleanup(mapping.stop)
         lookup = patch("agent.analysis.get_job_detail", return_value=self.job)
         self.lookup = lookup.start()
         self.addCleanup(lookup.stop)

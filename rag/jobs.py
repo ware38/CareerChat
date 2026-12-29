@@ -8,7 +8,7 @@ from contextlib import closing
 from database.connection import DEMO_DB, connect, run
 from rag import statistics, vectors
 from rag.profile import skill_key
-from rag.recommend import conditions, eligible, embedding_query, similarity_order, title_matches
+from rag.recommend import database_role, conditions, eligible, embedding_query, similarity_order, title_matches
 
 FIELDS = {"role", "location", "career", "employment_type", "company_size", "sector"}
 
@@ -98,6 +98,32 @@ def get_job_detail(posting_job_id: int) -> dict | None:
     with connect() as db:
         rows = _rows(db, job_id=posting_job_id)
     return rows[0] if rows else None
+
+
+def certificate_scores(certificates):
+    """활성 매핑만 사용한다. SQLD와 SQLP 등 같은 역량은 최고점 하나만 인정한다."""
+    def key(value):
+        return "".join(value.casefold().split())
+
+    held = {key(c) for c in certificates if c.strip()}
+    scores = {}
+    if not held:
+        return scores
+    with connect() as db:
+        if isinstance(db, sqlite3.Connection) and not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='certification_scores'").fetchone():
+            return scores
+        for row in db.execute("""SELECT cert_name,skill_id,score FROM certification_scores
+                                 WHERE status='active' ORDER BY cert_id"""):
+            name = row["cert_name"]
+            short, _, desc = name.partition(" (")
+            aliases = {key(name), key(short)}
+            if desc:
+                aliases.add(key(desc.rstrip(")")))
+            code = row["skill_id"]
+            if held & aliases and row["score"] > scores.get(code, (0, ""))[0]:
+                scores[code] = (row["score"], name)
+    return scores
 
 
 def get_job_details(ids):
@@ -197,7 +223,11 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
             + [q["evidence"] for q in r["requirements"]]).casefold()]
     if terms or requirement_type:
         rows = _matching(rows, requirement_type, terms)
-    return similarity_order(rows)[:top_k]
+    ordered = similarity_order(rows)
+    if semantic and database_role(role or query):
+        # 자격증 우대 문장 때문에 DBA가 후보 밖으로 밀리지 않게 한다.
+        ordered.sort(key=lambda row: not database_role(row["role"]))
+    return ordered[:top_k]
 
 
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,

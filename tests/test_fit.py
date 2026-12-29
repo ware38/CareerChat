@@ -78,6 +78,13 @@ class FitTest(unittest.TestCase):
         self.assertEqual([s.points for s in fit.items], [100, None])
         self.assertEqual(assess_fit([cert], {"certificates": ["SQLD"]}).rate, 0)
 
+    def test_certificate_knowledge_is_not_work_history(self):
+        profile = {"_cert_scores": {"db": (50, "정보처리기사"), "sql": (100, "SQLP")}}
+        fit = assess_fit([item(t) for t in ("SQL 활용", "Python 및 SQL 활용 경험",
+            "MySQL 운영 경험", "DB 설계 경험", "SQL 실무 경험", "SQLD 보유")], profile)
+        self.assertEqual([c.score for c in fit.items], [100, 50, 0, 0, 0, 0])
+        self.assertEqual(fit.rate, 0.25)
+
     def test_v3_learning_credit_does_not_change_eligibility(self):
         evidence = "Java 프로젝트 경험"
         req = dict(kind="required", name="Java", evidence=evidence, applies_to="공통", keywords=["Java"])

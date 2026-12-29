@@ -6,7 +6,7 @@ import re
 from pydantic import ValidationError
 
 from agent import learning
-from agent.analysis import analyze_skills, get_job_detail, make_reply
+from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.fit import assess_fit
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
@@ -20,6 +20,11 @@ INSTRUCTIONS = """한국어 취업 상담사다. 사용자 요청을 처리할 �
 profile_update에 기술명과 프로젝트 경험을 구분해 넣는다. 업무나 경험에서 기술 숙련도나 경력 연수를 추측하지 않는다.
 그 외 자기소개나 조건 정정, 저장만 요청하면 save_profile을 쓴다. 본인이 직접 밝힌 사실만 기록한다.
 보유 기술은 skills, 자격증은 certificates, 희망 직무는 preferences.role이다.
+자기소개와 공고 요청이 함께 있으면 보유 자격증을 profile_update.certificates에 각각 분리해 기록한다.
+예: 'Java SQL 사용가능, 정보처리기사 빅데이터분석기사 ADsP SQLD 보유중. DB 엔지니어 채용공고 찾아줘'는
+use_profile=true, filters.role='DB 엔지니어', profile_update.skills=['Java','SQL'],
+profile_update.certificates=['정보처리기사','빅데이터분석기사','ADsP','SQLD']로 처리한다.
+사용자가 수상 내역을 구체적으로 밝히지 않으면 특정 기술에 대한 수상으로 추정하지 않는다.
 각 조건의 강도를 따로 판단한다. 선호·희망은 preferences, 명시적으로 필수인 항목만 required_filters에 넣는다.
 예: '부산에서만 가능하고 인턴이면 좋겠어' → required_filters.location='부산', preferences.employment_type='인턴'.
 '신입으로 지원'은 career, '경력 무관'은 생략한다. 본인 실무 '경력 5년'은 career='경력', experience_years=5다.
@@ -72,10 +77,12 @@ ANSWER_RULES = """검색한 공고와 근거에서 질문에 필요한 내용만
 화면에서 출처를 따로 표시하므로 링크나 직무 번호를 만들지 않는다."""
 
 
-def _recommend(hits, profile, limit):
+def _recommend(hits, profile, limit, role=""):
     """검색 후보 안에서만 비교한다. 동률이면 검색 순서를 유지하고, 계산 불가 항목은 뒤에 둔다."""
     from rag.jobs import get_job_details
+    from rag.recommend import database_role
 
+    profile = scoring_profile(profile)
     details = get_job_details([hit["posting_job_id"] for hit in hits])
     ranked = []
     for hit in hits:
@@ -89,7 +96,10 @@ def _recommend(hits, profile, limit):
         confirmed = [item.name for item in fit.items if item.points == 100]
         pending = [item.name for item in fit.items if item.points is None]
         if confirmed:
-            reason += " · 직접 수행·보유: " + ", ".join(confirmed[:2])
+            reason += " · 100점 역량: " + ", ".join(confirmed[:2])
+        credit = [item.reason for item in fit.items if item.points and "지식 인정" in item.reason]
+        if credit:
+            reason += " · " + ", ".join(dict.fromkeys(credit))
         if pending:
             reason += " · 확인할 역량: " + pending[0][:85]
         missing = [c for c in checks if c["kind"] == "required" and c["result"] == "unmet"]
@@ -100,6 +110,9 @@ def _recommend(hits, profile, limit):
     ranked.sort(key=lambda row: row[0] if row[0] is not None else -1, reverse=True)
     if not ranked:
         return make_reply("no_data", "공고 상세 정보가 변경됐어요. 다시 검색해 주세요.")
+    db_request = database_role(role)
+    if db_request:
+        ranked.sort(key=lambda row: not database_role(row[1]["role"]))
     total = len(ranked)
     ranked = ranked[:limit]
     if all(rate == 0 for rate, _, _ in ranked):
@@ -109,8 +122,20 @@ def _recommend(hits, profile, limit):
                  "근거가 부족한 역량은 0점으로 계산하며 지원 자격은 따로 확인해야 해요.")
     else:
         intro = "평가할 필수 역량이 없거나 지원 전형을 확인해야 해서 검색 순서를 유지했어요."
+    if db_request:
+        direct = sum(database_role(hit["role"]) for _, hit, _ in ranked)
+        if not direct:
+            intro = "조건에 맞는 DB 엔지니어·DBA 공고가 없어 관련 직무를 적합도순으로 보여드려요."
+        else:
+            intro = f"후보 {total}건 중 DB 엔지니어·DBA {direct}건을 먼저 보여드려요."
+            if len(ranked) > direct:
+                intro += f" 관련 직무 {len(ranked)-direct}건은 별도로 표시했어요."
+            intro += " 각 그룹은 적합도순입니다."
+        intro += " 근거가 부족한 역량은 0점으로 계산해요."
     lines = [intro]
     for i, (_, hit, reason) in enumerate(ranked, 1):
+        if db_request and not database_role(hit["role"]):
+            reason = "관련 직무 · " + reason
         lines.append(f"{i}. {hit['company']} · {hit['role']} — {reason}")
     return make_reply("ok", "\n\n".join(lines), [hit for _, hit, _ in ranked])
 
@@ -305,7 +330,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         scoring = dict(profile)
         if args.get("filters", {}).get("career"):
             scoring["career"] = args["filters"]["career"]
-        reply = _recommend(reply["sources"], scoring, args.get("top_k", 5))
+        role = args.get("filters", {}).get("role") or args.get("query", "")
+        reply = _recommend(reply["sources"], scoring, args.get("top_k", 5), role)
         scope = describe_search(args)
         if scope:
             reply["answer"] += "\n\n" + scope

@@ -21,6 +21,7 @@ class ChatTest(unittest.TestCase):
         # 팀원 모듈이 아직 없어도 공개 함수의 입력과 출력만 맞춰서 개발한다.
         jobs = ModuleType("rag.jobs")
         jobs.search_jobs = Mock(return_value=[SOURCE])
+        jobs.certificate_scores = Mock(return_value={})
         jobs.get_skill_stats = Mock()
         jobs.get_job_detail = Mock(return_value={
             **{k: v for k, v in SOURCE.items() if k != "excerpt"},
@@ -279,6 +280,24 @@ class ChatTest(unittest.TestCase):
         analysis = chat("이 공고 지원 조건이 나랑 맞아?", profile, selected)
         self.assertIn("직무적합도 100%", analysis["answer"])
         self.jobs.get_job_detail.assert_called_with(14)
+
+    def test_db_engineer_and_certificate_score_consistent_with_detail(self):
+        hits = [dict(SOURCE, posting_job_id=1), dict(SOURCE, posting_job_id=2, role="[핀다] DBA")]
+        self.jobs.search_jobs.return_value = hits
+        self.jobs.certificate_scores.return_value = {"sql": (50, "SQLD")}
+        self.jobs.get_job_detail.side_effect = lambda jid: dict(hits[jid-1], requirements=[
+            dict(kind="required", name=t, evidence=t, applies_to="공통")
+            for t in (["SQL 데이터 추출·가공", "Python 분석"] if jid == 1 else ["DB 운영 경험"])])
+        self.tool("search_jobs", query="DB 엔지니어", use_profile=True, top_k=2)
+        profile = {"certificates": ["SQLD"]}
+        reply = chat("DB 엔지니어 공고 추천해줘", profile)
+        self.jobs.certificate_scores.assert_called_once_with(["SQLD"])
+        self.assertEqual(reply["search_context"]["ids"], [2, 1])
+        self.assertIn("관련 직무 · 직무적합도 25%", reply["answer"])
+        self.assertIn("SQLD", reply["answer"])
+        self.assertNotIn("_cert_scores", profile)
+        self.tool("analyze_skills")
+        self.assertIn("직무적합도 25%", chat("지원 조건 분석", profile, 1)["answer"])
 
     def test_personal_ranking_keeps_only_displayed_ids_and_scores_unknown_as_zero(self):
         hits = [dict(SOURCE, posting_job_id=i) for i in range(1, 21)]

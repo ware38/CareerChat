@@ -22,7 +22,7 @@ def parse_sample(text, requirements, **fields):
 
 
 def checks(job, **profile):
-    with patch("agent.analysis.get_job_detail", return_value=job):
+    with patch("agent.analysis.get_job_detail", return_value=job), patch("rag.jobs.certificate_scores", return_value={}):
         reply = analyze_skills(1, profile)
     assert reply["status"] == "ok"
     return reply["checks"]
