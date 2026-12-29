@@ -56,6 +56,38 @@ class MaterialsTest(unittest.TestCase):
         self.assertIn("Linux 명령줄 입문", self.titles(found))
         self.assertTrue(all("서버" in m["summary"] for _, m in found))
 
+    def test_발표와_일반_협업에는_무관한_자료를_붙이지_않는다(self):
+        # 가짜 임베딩은 '서버'가 없는 자료에 모두 유사도 1을 준다.
+        client = FakeClient()
+        build(client, self.path)
+        names = ["제안서 작성 및 프레젠테이션 경험자", "제안서 작성 및 고객 제안 경험 보유자",
+                 "여러 동료들과 적극적으로 소통하며 문제를 해결하고 협업할 수 있는 분",
+                 "공공기관 IT 사업 수행 또는 엔지니어 실무 경험 보유자", "협업", "용접"]
+        for model in (None, client):
+            with self.subTest(embedding=bool(model)):
+                found = search(names, model, top_k=len(MATERIALS), path=self.path)
+                self.assertEqual(found, {name: [] for name in names})
+
+    def test_명시된_도구와_같은_분야의_의미_검색은_유지한다(self):
+        client = FakeClient()
+        build(client, self.path)
+        names = ["Git을 활용한 협업", "프레젠테이션을 위한 Excel 활용", "온라인 홍보 경험"]
+        found = search(names, client, path=self.path)
+        self.assertEqual([self.titles(found[n])[0] for n in names],
+                         ["Pro Git 한국어판", "Excel 도움말 및 학습", "Google 디지털 마케팅 학습 안내"])
+
+    def test_부적합한_학습_자료는_로드맵_조언과_링크에서_제외한다(self):
+        client = FakeClient()
+        build(client, self.path)
+        name = "제안서 작성 및 프레젠테이션 경험자"
+        check = dict(kind="preferred", name=name, evidence=name, result="unknown")
+        data = dict(status="ok", answer="", sources=[{}], checks=[check], stats=None)
+        with patch("agent.roadmap.search", side_effect=lambda names, api: search(names, api, path=self.path)):
+            out = build_roadmap(data, {}, client=client)
+        self.assertIsNone(json.loads(client.prompts[0])["steps"][0]["material"])
+        self.assertIn(name, out["answer"])
+        self.assertNotIn("참고 자료", out["answer"])
+
     def test_자격시험_링크는_해당_자격증이_명시될_때만_추천한다(self):
         client = FakeClient()
         build(client, self.path)

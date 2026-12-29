@@ -676,6 +676,66 @@ class ChatTest(unittest.TestCase):
         self.assertIn("3년", result["answer"])
         self.assertNotIn("100점 역량", result["answer"])
 
+    def test_personal_years_survive_partial_tool_updates_and_project_durations(self):
+        from rag.recommend import conditions, eligible
+
+        msg = ("DBA 경력 2년이야. MySQL 데이터베이스를 2년간 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어. "
+               "SQL과 Python을 쓰고 SQLD 보유했어. 나한테 맞는 DBA 공고 3개 추천해줘.")
+        for update in ({"experience_years": 2}, {"career": "경력"}, {}, {"experience_years": 5}):
+            with self.subTest(update=update):
+                self.tool("search_jobs", use_profile=True, filters={"role": "DBA"}, profile_update=update)
+                profile = {}
+                reply = chat(msg, profile)
+                self.assertEqual(reply["status"], "ok")
+                self.assertEqual((profile.get("career"), profile.get("experience_years")), ("경력", 2))
+                args = self.jobs.search_jobs.call_args.kwargs
+                scope = conditions(args["filters"], args["profile"])
+                self.assertEqual(reply["search_career"], "경력")
+                self.assertIn("경력 2년", reply["answer"])
+                row = dict(SOURCE, career="경력", experienced_min_years=2)
+                self.assertTrue(eligible(row, scope))
+                self.assertFalse(eligible(dict(row, experienced_min_years=5), scope))
+
+    def test_old_profile_years_apply_unless_the_user_switches_track(self):
+        from rag.recommend import conditions
+
+        profile = {"experience_years": 2, "skills": ["SQL"]}
+        self.assertEqual(conditions({}, profile), {"track": "경력", "years": 2})
+        self.assertEqual(conditions({"career": "신입"}, profile), {"track": "신입", "years": None})
+        self.assertEqual(conditions({}, {"experience_years": 0}), {"track": None, "years": None})
+        self.tool("search_jobs", use_profile=True, filters={"role": "DBA"})
+        reply = chat("나한테 맞는 DBA 공고 추천해줘", profile)
+        self.assertEqual(reply["search_career"], "경력")
+        self.assertIn("경력 2년", reply["answer"])
+        profile["_search"] = reply["search_context"]  # 통합 화면이 다음 질문에 넘기는 검색 상태
+        self.tool("search_jobs", mode="refine", filters={"career": "신입"})
+        reply = chat("경력직 말고 신입으로 지원 가능한 공고만 다시 골라줘", profile)
+        self.assertEqual(reply["search_career"], "신입")
+        self.assertNotIn("경력 2년", reply["answer"])
+        self.assertEqual(profile["experience_years"], 2)
+
+    def test_save_only_recovers_total_years_but_not_work_or_job_requirements(self):
+        for text, expected in (("저는 경력 3.5년이고 MySQL을 2년 운영했어요", 3.5),
+                               ("DBA 경력 2년입니다. MySQL을 1년 운영했어요", 2),
+                               ("MySQL을 2년간 운영했어요", None),
+                               ("친구는 경력 3년이야", None),
+                               ("공고 지원 조건이 경력 3년이야", None),
+                               ("경력 3년 이상 공고", None),
+                               ("경력 2년이 아니라 5년이야", None)):
+            with self.subTest(text=text):
+                self.tool("save_profile")
+                profile = {}
+                chat(text + ". 저장만 해줘", profile)
+                self.assertEqual(profile.get("experience_years"), expected)
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_task_duration_cannot_replace_existing_total_experience(self):
+        profile = {"career": "경력", "experience_years": 5}
+        self.tool("save_profile", experience_years=2)
+        chat("MySQL을 2년간 운영했어. 저장만 해줘", profile)
+        self.assertEqual(profile["experience_years"], 5)
+        self.assertEqual(profile["projects"], ["MySQL을 2년간 운영했어"])
+
     def test_profile_request_before_or_after_the_role_uses_personal_search(self):
         for prompt in ("서울과 경기에서 내가 지원할 신입 백엔드 공고 5개 추천해줘.",
                        "신입 프론트엔드 엔지니어 공고 다섯 개를 내 스펙에 맞게 추천해줘.",

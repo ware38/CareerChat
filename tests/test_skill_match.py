@@ -84,6 +84,25 @@ class SkillMatchTest(unittest.TestCase):
         profile = {"_cert_scores": {"network": (100, "CCNA")}}
         self.assertEqual(assess_fit([dict(checks[0], evidence=cases[1][0])], profile).rate, .5)
 
+    def test_database_operations_do_not_prove_locks_and_isolation(self):
+        text = "RDBMS Lock 메커니즘 및 트랜잭션 격리 수준에 대한 이해를 보유하신 분"
+        check = dict(kind="required", name=text, evidence=text, result="unknown")
+        for entry, expected in [
+            ("DB 운영", 0), ("MySQL 데이터베이스를 2년간 운영했어", 0),
+            ("MySQL에서 Lock 경합을 분석했어", 0),
+            ("DB 트랜잭션 격리 수준을 테스트했어", 0),
+            ("PostgreSQL에서 block 단위로 격리 수준 테스트", 0),
+            ("MySQL에서 잠금과 트랜잭션 격리수준을 테스트했어", 100),
+            ("RDBMS Lock 메커니즘 및 트랜잭션 격리 수준 분석 경험", 100),
+            ("PostgreSQL의 락과 transaction isolation level을 분석했어", 100),
+        ]:
+            with self.subTest(entry=entry):
+                fit = assess_fit([check], {"projects": [entry]})
+                self.assertEqual(fit.items[0].score, expected)
+        operations = "데이터베이스 운영 경력 5년 이상"
+        fit = assess_fit([dict(check, name=operations, evidence=operations), check], {"projects": ["MySQL 운영"]})
+        self.assertEqual([u.score for u in fit.items], [100, 0])
+
     def test_alternative_actions_and_alternative_tools_are_distinct(self):
         text = "SQL Server 운영 또는 개발 경력이 4년 이상 10년 이하이신 분"
         check = dict(kind="required", name=text, evidence=text, result="unknown")

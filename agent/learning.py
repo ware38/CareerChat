@@ -88,11 +88,11 @@ def explore(profile, args):
 
     if not options:
         profile["_learning"] = {"stage": "criteria"}
-        return make_reply("no_data", describe_search(args) +
+        return make_reply("no_data", describe_search(args, profile) +
                           "\n일치하는 공고가 없어요. 어떤 조건을 바꿔서 다시 찾아볼까요?")
 
     profile["_learning"] = {"stage": "choose", "options": options}
-    lines = ["공부할 직무를 고르기 위해 공고에서 어떤 역량을 요구하는지 비교해 볼게요.", describe_search(args)]
+    lines = ["공부할 직무를 고르기 위해 공고에서 어떤 역량을 요구하는지 비교해 볼게요.", describe_search(args, profile)]
     for i, row in enumerate(options, 1):
         excerpt = " ".join((row["excerpt"] or "").split())
         lines.append(f"{i}. {row['role']} · {row['company']} — {excerpt[:150] or '원문 확인 필요'}")

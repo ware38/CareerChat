@@ -162,6 +162,26 @@ class SimulateTest(unittest.TestCase):
             self.assertIn("55%p", ui.info.call_args.args[0])
             self.assertIn("Python 개발 경험", ui.info.call_args.args[0])
 
+    def test_세번째_활동만_고르면_그_조합의_상승폭만_표시한다(self):
+        from frontend import goal
+
+        steps = [dict(kind="프로젝트", title=f"실습 {i}", gain=gain, info="", url=None, rows=[])
+                 for i, gain in enumerate((37.5, 12.5, 12.5), 1)]
+        plan = dict(before=25, steps=steps, others=[], items=[])
+        turn = {"profile": {}, "analysis": {"checks": [], "sources": [{}]}}
+        with patch.object(goal, "st") as ui, patch.object(goal, "_compare"), \
+                patch.object(goal, "make_plan", return_value=plan), \
+                patch.object(goal, "after", return_value=([], 62.5)) as recalculate:
+            ui.slider.return_value = 80
+            ui.checkbox.side_effect = [False, False, True]
+            ui.columns.return_value = [MagicMock() for _ in range(3)]
+            goal.show_goal(turn, NS(goal=80), "test")
+            self.assertEqual(recalculate.call_args.args[2], [steps[2]])
+            for call in ui.checkbox.call_args_list:
+                self.assertNotIn("%p", call.args[0])
+            _, score, delta = ui.columns.return_value[1].metric.call_args.args
+            self.assertEqual((score, delta), ("62.5%", "37.5%p"))
+
     def test_B의_계산으로_자격증과_프로젝트가_오른다(self):
         self.table.return_value = TABLE
         plan = make_plan(checks("SQL 활용 능력", "Linux 또는 Windows 서버 운영 경험"), profile(), 100, today=TODAY)

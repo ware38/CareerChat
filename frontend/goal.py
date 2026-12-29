@@ -8,7 +8,8 @@ from frontend import history
 
 def _activity(activity, key, checked):
     title = activity["title"] + (" (다음 기수)" if activity["kind"] in LONG and not activity["open"] else "")
-    picked = st.checkbox(f"**{activity['kind']}** · {title} · **+{activity['gain']:g}%p**", checked, key=key)
+    # 계획의 gain은 앞선 활동까지 마친 경우의 증가분이다. 화면은 실제 선택 조합만 평가한다.
+    picked = st.checkbox(f"**{activity['kind']}** · {title}", checked, key=key)
     link = f" · [자세히 보기]({activity['url']})" if activity["url"] else ""
     st.caption(activity["info"] + link)
     return picked
@@ -49,16 +50,17 @@ def show_goal(turn, dialog, key):
     picked = []
     if plan["steps"]:
         st.markdown(f"**목표 {goal}%를 위한 추천 활동 {len(plan['steps'])}개** (위에서부터 순서대로)")
+        st.caption("활동을 선택하거나 해제하면 아래 예상 적합도가 바뀌어요. 겹치는 역량은 한 번만 반영해요.")
         picked += [a for i, a in enumerate(plan["steps"]) if _activity(a, f"{key}{goal}s{i}", True)]
     if plan["others"]:
         with st.expander("다른 활동으로 바꿔 보기"):
-            st.caption("추천 활동 **대신** 골랐을 때 오르는 폭이에요. 같은 역량을 채우는 활동은 함께 골라도 더 오르지 않아요.")
+            st.caption("추천 활동을 대체하려면 위에서 해당 활동을 해제한 뒤 여기서 골라 주세요.")
             picked += [a for i, a in enumerate(plan["others"]) if _activity(a, f"{key}{goal}o{i}", False)]
 
     items, reached = after(checks, profile, picked, assessor(job))
     left, middle, right = st.columns(3)
-    left.metric("지금 (Before)", f"{plan['before']:g}%")
-    middle.metric(f"고른 활동 {len(picked)}개를 마치면 (After)", f"{reached:g}%",
+    left.metric("현재 적합도", f"{plan['before']:g}%")
+    middle.metric(f"예상 적합도 · 선택 {len(picked)}개", f"{reached:g}%",
                   f"{reached - plan['before']:g}%p" if reached != plan["before"] else None)
     right.metric("목표", f"{goal}%")
     _compare([(name, b, a) for (name, b), (_, a) in zip(plan["items"], items)])
@@ -76,4 +78,4 @@ def show_goal(turn, dialog, key):
             st.table([{"종류": r["type"], "이름": r["name"], "배우거나 쓴 기술": ", ".join(r["skills"]) or "비워 두기",
                        "개월": f"{r['months']:g}" if r["months"] else "비워 두기", "결과물": "체크" if r["output"] else "비워 두기"}
                       for a in picked for r in a["rows"]])
-    st.caption("공고의 필수 역량을 얼마나 증명할 수 있는지 계산한 값이에요. 합격 가능성이 아니고, 활동을 모두 마쳤다고 가정한 결과예요.")
+    st.caption("예상 적합도는 선택한 활동을 모두 마쳤을 때 공고의 필수 역량을 얼마나 증명할 수 있는지 보여줘요. 합격 가능성은 예측하지 않아요.")

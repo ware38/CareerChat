@@ -26,7 +26,9 @@ def conditions(filters=None, profile=None):
             raise ValueError("지원하지 않는 필터")
         if value is not None:
             result[name] = value
-    if result["track"] is None and any((filters or {}).get(k) is not None for k in ("years", "experience_years")):
+    # 기존 대화에는 경력 연수만 저장된 경우가 있다. 미선택 상태의 기본값 0은 전형으로 보지 않는다.
+    explicit_years = any((filters or {}).get(k) is not None for k in ("years", "experience_years"))
+    if result["track"] is None and (explicit_years or result["years"] not in (None, 0)):
         result["track"] = "경력"
     if result["track"] == "전체":
         result["track"] = None

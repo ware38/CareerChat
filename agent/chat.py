@@ -7,7 +7,7 @@ from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import ModelReplyError, explain_jobs, get_client, select_tool
 from agent.profile import (FIT_GUIDE, describe_search, has_fit_evidence, personalized_search,
-                           recover_work, remember, requests_analysis, search_profile)
+                           recover_profile, remember, requests_analysis, search_profile)
 from agent.search_context import (check_search_request, check_statistics_request, interest_scope, merge_search,
                                   previous_search, search_snapshot)
 from rag.recommend import requested_role, title_matches
@@ -201,7 +201,7 @@ def _execute(name, args, profile, job_id):
                 count = len(args["within_ids"])
                 return make_reply("no_data", f"직전 목록 {count}개 중에는 조건을 충족하는 공고가 없어요. "
                                   "접수 중인 전체 공고에서 이 조건으로 찾아볼까요?")
-            scope = describe_search(args)
+            scope = describe_search(args, profile)
             return make_reply("no_data", f"조건에 맞는 채용공고를 찾지 못했습니다.\n{scope}\n지역이나 요건 범위를 넓혀서 다시 검색해 볼까요?".strip())
         return make_reply("ok", f"채용 포지션 {len(hits)}건을 찾았습니다.", hits)
 
@@ -319,7 +319,7 @@ def _search(args, message, profile, *, personal, study, interest=None):
     if personal and reply["sources"]:
         if not rank_by_fit:
             reply["answer"] += " " + FIT_GUIDE
-        scope = describe_search(args)
+        scope = describe_search(args, profile)
         if scope:
             reply["answer"] += "\n\n" + scope
     if reply["status"] in ("ok", "no_data"):
@@ -351,7 +351,7 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
 
     if name in ("save_profile", "search_jobs", "analyze_skills", "build_roadmap"):
         changes = args if name == "save_profile" else args.setdefault("profile_update", {})
-        recover_work(changes, message)
+        recover_profile(changes, message)
         if SAVE_ONLY.search("".join(message.split())):
             # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
             profile.pop("_asking_interest", None)

@@ -18,6 +18,13 @@ MATERIALS = json.loads((HERE / "materials.json").read_text(encoding="utf-8"))
 VECTOR_FILE = HERE / "materials_vectors.json"
 # 개발 업무 요건에는 사무·마케팅 자료를 뜻이 비슷하다는 이유로 권하지 않는다
 IT_WORK = re.compile(r"프로그래밍|프로그래머|코딩|개발|소프트웨어|알고리즘|서버|시스템|인프라|데이터|네트워크|(?<![A-Za-z])(?:SW|IT|API|DB|AI)(?![A-Za-z])", re.I)
+# 기술명이 없을 때는 요건과 자료에 같은 분야의 단서가 있어야 의미 검색을 허용한다.
+SUBJECTS = (
+    re.compile(r"서버|운영체제|터미널|명령줄|리눅스"),
+    re.compile(r"프로그래밍|코딩|소프트웨어|알고리즘|(?:웹|시스템|백엔드|프론트엔드)\s*개발"),
+    re.compile(r"데이터\s*(?:분석|가공|추출|전처리|시각화)|통계|집계|조인|쿼리"),
+    re.compile(r"마케팅|광고|브랜딩|홍보|캠페인"),
+)
 MIN_SCORE = 0.31  # 역량 20개로 비교해 정한 값. 이보다 낮으면 추천하지 않는다
 
 
@@ -60,8 +67,16 @@ def _cosine(a, b):
 
 def _mentions(item, name):
     """주제어나 별칭이 이름에 그대로 나오는지. SQL이 MySQL에, Java가 JavaScript에 걸리지 않게 한다."""
-    return any(re.search(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", name, re.I)
-               for t in item["topics"] + item.get("aliases", []))
+    for term in item["topics"] + item.get("aliases", []):
+        # 일반 협업은 Git 요구가 아니다. 이력서 작성 안내도 실무 요건에 일괄 연결하지 않는다.
+        if term == "협업":
+            continue
+        if (term.endswith(" 경험") and name.strip() != term
+                and not re.search(r"이력서|자기소개서|자소서|경력기술서|포트폴리오", name)):
+            continue
+        if re.search(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", name, re.I):
+            return True
+    return False
 
 
 def _rank(item, name, score=None):
@@ -69,12 +84,15 @@ def _rank(item, name, score=None):
     if _mentions(dict(topics=item["topics"]), name):
         return 2
     # 특정 기술을 요구하면 그 기술을 다루는 자료만 쓴다. C++ 요건에 파이썬을, 프로그래밍 요건에 엑셀을 권하지 않는다.
-    need = requirement(name.casefold()).skills
-    if need and not need & requirement(" / ".join([_text(item), *item.get("aliases", [])]).casefold()).skills:
+    need = requirement(name.casefold()).skills - {"collaboration", "communication"}
+    text = " / ".join([_text(item), *item.get("aliases", [])])
+    if need and not need & requirement(text.casefold()).skills:
         return None
     if _mentions(item, name):
         return 1
     if score is None or score < MIN_SCORE or item.get("exact_only"):
+        return None
+    if not need and not any(topic.search(name) and topic.search(text) for topic in SUBJECTS):
         return None
     return 0 if item.get("it") or not IT_WORK.search(name) else None
 

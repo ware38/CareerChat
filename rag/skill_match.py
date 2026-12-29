@@ -31,6 +31,8 @@ NORMALIZE = (
     (r"아키텍쳐|(?<![a-z])architecture(?![a-z])", "아키텍처"),
     (r"(?<![a-z])kernel(?![a-z])", "커널"),
     (r"(?<![a-z])optimizer(?![a-z])", "옵티마이저"),
+    (r"(?<![a-z0-9])lock(?:s|ing)?(?![a-z0-9])|(?<![가-힣])락(?=(?:과|을|이|의|은)?(?![가-힣]))", "잠금"),
+    (r"격리\s*(?:수준|레벨)|(?<![a-z0-9])isolation[ _-]*levels?(?![a-z0-9])", "격리수준"),
     (r"(?<![a-z])browser(?![a-z])", "브라우저"),
     (r"(?<![a-z])(?:migration|migrate)(?![a-z])|마이그레이션", "이관"),
     (r"백\s*업|(?<![a-z])backup(?![a-z])", "백업"),
@@ -45,7 +47,7 @@ TOOLS = re.compile(
 WORK = re.compile(r"설계|구축|구성|개발|구현|작성|추출|가공|정리|분석|시각화|배포|운영|관리|제작|"
                   r"연동|처리|모니터링|튜닝|이관|백업|복구|보안|자동화|수집|테스트")
 # 도구 사용만으로 세부 원리의 이해까지 인정하지 않는다.
-CONCEPT = re.compile(r"커널|아키텍처|옵티마이저|브라우저|(?<![a-z0-9])http(?![a-z0-9]|://)")
+CONCEPT = re.compile(r"커널|아키텍처|옵티마이저|잠금|격리수준|브라우저|(?<![a-z0-9])http(?![a-z0-9]|://)")
 ACTION_CHOICE = re.compile(r"(?:" + WORK.pattern + r")\s*(?:또는|혹은)\s*(?:" + WORK.pattern + r")")
 USAGE = re.compile(r"사용|활용|이용|적용|실습|수행|경험|쿼리|다뤄|다루|해봤")
 TOGETHER = re.compile(r"\s*(?:및|그리고|(?:와|과)\s+|\s+and\s+)\s*")

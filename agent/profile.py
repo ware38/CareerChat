@@ -4,10 +4,16 @@ import re
 from agent.conditions import UNCERTAIN, project_clauses
 from agent.tools import LookupFilters
 from rag.profile import TECH
-from rag.recommend import embedding_query, requested_role
+from rag.recommend import conditions, embedding_query, requested_role
 from rag.skill_match import WORK
 
 FIT_GUIDE = "보유 기술, 자격증 또는 프로젝트 경험을 알려 주시면 직무적합도를 비교할 수 있어요."
+
+# 자기소개로 끝나는 '경력 N년'만 복구한다. 공고의 연수 범위와 특정 업무 기간은 별개다.
+CAREER_INTRO = re.compile(
+    r"(?:총\s*)?경력(?:은|이)?\s*(\d{1,2}(?:\.\d+)?)\s*년(?:차)?"
+    r"(?:이야|입니다|이에요|이고|인데요?)(?=$|[\s,.!])"
+)
 
 # Node.js와 1.5년의 점은 유지하고 "운영했습니다.AWS"는 두 문장으로 나눈다.
 SENTENCE = re.compile(r"[\n;!]+|(?<=[가-힣])\.|\.(?=\s|$)")
@@ -34,6 +40,22 @@ def requests_analysis(message):
 
 def _work_key(value):
     return " ".join(value.casefold().split()).rstrip(".!")
+
+
+def recover_profile(changes, message):
+    """도구가 빠뜨린 자기소개와 수행 근거를 이번 발화에서만 보완한다."""
+    for sentence in SENTENCE.split(message):
+        years = CAREER_INTRO.search(sentence)
+        if years and not re.search(r"공고|요건|조건|채용|친구|동료|팀원|타인|예시|가정|프로젝트", sentence[:years.start()]):
+            if float(years[1]) > 0:
+                changes.update(career="경력", experience_years=float(years[1]))
+    # 모델이 'MySQL을 2년간 운영'만으로 기존 총경력을 덮어쓰지 않게 한다.
+    if ("experience_years" in changes and not re.search(r"경력|연차|년\s*차", message)
+            and re.search(r"\d+\s*년\s*(?:간|동안|운영|개발|담당|구축|수행|실습|수강)", message)):
+        changes.pop("experience_years")
+    if changes.get("experience_years", 0) > 0:
+        changes.setdefault("career", "경력")
+    recover_work(changes, message)
 
 
 def recover_work(changes, message):
@@ -119,8 +141,9 @@ def search_profile(profile):
 def personalized_search(args, profile, changes=None, *, interest=None):
     """기존 v3 검색 함수에 넘길 필터와 임베딩 검색어를 만든다."""
     filters = dict(profile.get("required_filters") or {})
-    if profile.get("career") in ("신입", "경력"):
-        filters["career"] = profile["career"]
+    track = conditions(profile=profile)["track"]
+    if track:
+        filters["career"] = track
     # 이번 검색에만 지정한 조건은 저장된 조건보다 우선한다.
     current = dict(args.get("filters") or {})
     preferences = profile.get("preferences") or {}
@@ -156,9 +179,13 @@ def personalized_search(args, profile, changes=None, *, interest=None):
     return dict(args, query=embedding_query(None, args.get("query"), terms), filters=filters)
 
 
-def describe_search(args):
+def describe_search(args, profile=None):
     filters = args.get("filters", {})
-    required = [str(value) for key, value in filters.items() if key != "role"]
+    required = [str(value) for key, value in filters.items() if key not in ("role", "career", "experience_years")]
+    scope = conditions(filters, profile)
+    if scope["track"]:
+        years = f" {scope['years']:g}년" if scope["years"] is not None else ""
+        required.append(scope["track"] + years)
     required.extend(args.get("certificates", []))
     required.extend(args.get("skills", []))
     if args.get("requirement_type"):
