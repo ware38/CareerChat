@@ -13,7 +13,8 @@ from frontend.chat import main
 st.set_page_config(page_title="CareerChat", page_icon="💬")
 st.html("""
 <style>
-[data-testid="stAppDeployButton"], [data-testid="stMainMenu"], #MainMenu {
+[data-testid="stAppDeployButton"], [data-testid="stMainMenu"], #MainMenu,
+[data-testid="stSidebar"] [data-testid="stForm"] [data-testid="InputInstructions"] {
     display: none !important;
 }
 </style>
