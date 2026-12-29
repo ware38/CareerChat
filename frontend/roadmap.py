@@ -36,6 +36,7 @@ CHECK_STYLE = """
 .cc-checks .cc-item {display:flex; align-items:baseline; gap:0.8rem; padding:0.58rem 0}
 .cc-checks .cc-item + .cc-item {border-top:1px solid rgba(128,140,150,.22)}
 .cc-checks .cc-text {min-width:0; flex:1; word-break:keep-all; overflow-wrap:anywhere}
+.cc-checks .cc-note {font-size:0.86rem; margin-top:0.22rem; opacity:0.85}
 .cc-checks .cc-tag {white-space:nowrap; flex:none; text-align:center; min-width:4.6rem;
   padding:0.12rem 0.48rem; border-radius:0.45rem; font-size:0.81rem; font-weight:600}
 .cc-checks .met {color:#056247; background:#dbf4e9}
@@ -48,7 +49,7 @@ CHECK_STYLE = """
 """
 
 
-def _check_row(check):
+def _check_row(check, note=""):
     def clean(value):
         return " ".join(value.split()).lstrip("·•▪◦ ")
 
@@ -60,22 +61,28 @@ def _check_row(check):
     if evidence and evidence != name:
         detail = ('<details><summary>공고 원문 보기</summary>'
                   f'<div class="cc-quote">{escape(evidence)}</div></details>')
+    if result == "unknown" and note:
+        # 원문을 다시 붙인 안내는 이미 표시된 문장과 중복된다.
+        if name == evidence:
+            note = note.removesuffix(": " + evidence)
+        if clean(note) not in (name, evidence):
+            detail = f'<div class="cc-note">확인할 내용 · {escape(note)}</div>' + detail
     return (f'<div class="cc-item"><span class="cc-tag {result}">{label}</span>'
             f'<div class="cc-text">{escape(name)}{detail}</div></div>')
 
 
-def show_checks(checks):
+def show_checks(checks, notes=None):
     if any(c["result"] == "unknown" for c in checks):
         st.caption("‘확인 필요’는 현재 프로필만으로 충족 여부를 판단하기 어려운 항목이에요.")
     required = any(c["kind"] == "required" for c in checks)
     for kind, title in (("required", "필수 요건"), ("preferred", "우대 사항")):
-        items = [c for c in checks if c["kind"] == kind]
+        items = [(i, c) for i, c in enumerate(checks) if c["kind"] == kind]
         if not items:
             continue
-        counts = {code: sum(c["result"] == code for c in items) for code in RESULT}
+        counts = {code: sum(c["result"] == code for _, c in items) for code in RESULT}
         summary = " · ".join(f"{RESULT[k]} {n}개" for k, n in counts.items() if n)
         with st.expander(f"**{title}**　{summary}", expanded=kind == "required" or not required):
-            rows = "".join(_check_row(item) for item in items)
+            rows = "".join(_check_row(item, notes[i] if notes and i < len(notes) else "") for i, item in items)
             st.html(CHECK_STYLE + f'<div class="cc-checks">{rows}</div>')
 
 
@@ -108,7 +115,7 @@ def show_roadmap(analysis, profile):
 
     job = analysis["sources"][0]
     st.subheader(f"{job['company']} · {job['role']}")
-    show_checks(analysis["checks"])
+    show_checks(analysis["checks"], (analysis.get("fit") or {}).get("check_notes"))
     st.subheader("준비 순서")
     st.markdown(plan["answer"])
     if plan["certificates"]:

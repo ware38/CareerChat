@@ -19,7 +19,7 @@ NORMALIZE = (
     (r"(?<![a-z0-9])(?:ms\s*sql|sql[ -]?server)(?![a-z0-9])", "mssql"),
     (r"(?<![a-z0-9])(my|no|postgre)\s+sql(?![a-z0-9])", r"\1sql"),
     (r"(?<![a-z0-9])maria\s+db(?![a-z0-9])", "mariadb"),
-    (r"(?<![a-z0-9])rest(?:ful)?\s*api(?![a-z0-9])", "api"),
+    (r"(?<![a-z0-9])rest(?:ful)?[\s-]*apis?(?![a-z0-9])", "rest api"),
     (r"(?<![a-z0-9])nodejs(?![a-z0-9])", "node.js"),
     (r"(?<![a-z0-9])html5(?![a-z0-9])", "html"),
     (r"(?<![a-z0-9])css3(?![a-z0-9])", "css"),
@@ -47,7 +47,7 @@ TOOLS = re.compile(
 WORK = re.compile(r"설계|구축|구성|개발|구현|작성|추출|가공|정리|분석|시각화|배포|운영|관리|제작|"
                   r"연동|처리|모니터링|튜닝|이관|백업|복구|보안|자동화|수집|테스트")
 # 도구 사용만으로 세부 원리의 이해까지 인정하지 않는다.
-CONCEPT = re.compile(r"커널|아키텍처|옵티마이저|잠금|격리수준|브라우저|(?<![a-z0-9])http(?![a-z0-9]|://)")
+CONCEPT = re.compile(r"커널|아키텍처|옵티마이저|잠금|격리수준|브라우저|(?<![a-z0-9])rest(?= api)|(?<![a-z0-9])http(?![a-z0-9]|://)")
 ACTION_CHOICE = re.compile(r"(?:" + WORK.pattern + r")\s*(?:또는|혹은)\s*(?:" + WORK.pattern + r")")
 USAGE = re.compile(r"사용|활용|이용|적용|실습|수행|경험|쿼리|다뤄|다루|해봤")
 TOGETHER = re.compile(r"\s*(?:및|그리고|(?:와|과)\s+|\s+and\s+)\s*")
@@ -124,10 +124,15 @@ def _relation(text, skills):
     return "OR", mixed or separate_actions or compound
 
 
-def parse(text):
+def normalize(text):
     text = " ".join(text.casefold().split())
     for pattern, replacement in NORMALIZE:
         text = re.sub(pattern, replacement, text)
+    return text
+
+
+def parse(text):
+    text = normalize(text)
     skills = _skills(text)
     actions = set(WORK.findall(text))
     if "개발" in actions or "구현" in actions:

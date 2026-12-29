@@ -1,7 +1,8 @@
 """공고의 적용 전형과 자격 조건을 해석한다. 원문 요건 하나는 한 번만 판정한다."""
 import re
 
-from rag.profile import CERTIFICATE, skill_key
+from rag.profile import CERTIFICATE, TECH, skill_key
+from rag.skill_match import matches, normalize, requirement
 
 # '4년제'와 '2027년 졸업'은 업무 수행 기간이 아니다.
 DURATION = re.compile(r"(?<!\d)(?:\d{1,2}\s*년(?!제|도)|\d{1,3}\s*개\s*월)")
@@ -198,6 +199,50 @@ def project_clauses(project):
 def training_only(part):
     return part.endswith(_COURSE_ENDINGS) or (
         TRAINING.search(part) is not None and not re.search(r"직접|본인|담당|결과물", part))
+
+
+# 기술 태그에서 빠질 수 있는 조건이 있으면 점수와 관계없이 원문을 확인하도록 한다.
+_DB_TOPIC = r"(?:잠금(?:\s*메커니즘)?|(?:트랜잭션\s*)?격리수준|옵티마이저|아키텍처)"
+_DB_KNOWLEDGE = re.compile(
+    rf"(?:rdbms|db|mysql|postgresql|oracle|mariadb|mssql)(?:의)?\s*{_DB_TOPIC}"
+    rf"(?:\s*(?:및|과|와|,|·)\s*{_DB_TOPIC})*\s*(?:에\s*대한\s*)?"
+    r"(?:이해도?|지식)(?:를|을)?\s*(?:보유|갖추|있)?(?:하신|신|는)?\s*(?:분)?"
+)
+_STACK_TERM = r"기술(?:\s*\(기술\))?"
+_REST_WORK = re.compile(
+    rf"(?:{_STACK_TERM}(?:\s*(?:및|와|과)\s*{_STACK_TERM})*(?:을|를)?\s*(?:활용한|기반의?)?\s*"
+    r"백엔드\s*서비스\s*(?:및|와|과)\s*)?"
+    r"rest api\s*(?:설계|구현|개발|연동)(?:\s*및\s*(?:구현|개발|연동))?\s*경험(?:자|이\s*(?:있는|있으신)\s*분)?"
+)
+
+
+def technical_proof(evidence, projects):
+    """원문 전체를 설명하는 한 작업만 인정한다. 서로 다른 프로젝트의 단서는 합치지 않는다."""
+    need = requirement(evidence)
+    if not need.concepts or need.review or DURATION.search(evidence):
+        return None
+    text = normalize(evidence).lstrip("·ㆍ•* -").rstrip(".")
+    text = re.sub(r"\s*(?:필수|우대)$", "", text)
+    if _DB_KNOWLEDGE.fullmatch(text):
+        topics = "·".join(sorted(need.concepts)).replace("격리수준", "격리 수준")
+        hint = f"DB에서 {topics} 원리를 직접 테스트하거나 분석한 경험"
+    elif "rest" in need.concepts and _REST_WORK.fullmatch(TECH.sub("기술", text)):
+        hint = ("공고의 기술로 백엔드 서비스와 REST API를 함께 개발했는지" if "백엔드" in text
+                else "REST API를 사용해 공고에 명시된 작업을 직접 수행했는지")
+    else:
+        return None
+    for entry, actual in projects:
+        if (UNCERTAIN.search(entry) or training_only(entry)
+                or re.search(r"참관|보조|팀원|동료|친구|않|타인|계획|예시|하고\s*싶|[?]|하지\s*못|(?:안|못)\s*해", entry)):
+            continue
+        if not matches(need, actual, entry):
+            continue
+        if "rest" not in need.concepts and not actual.actions.intersection({"테스트", "분석"}):
+            continue
+        if "백엔드" in text and not re.search(r"백엔드|서버|back[ -]?end", entry):
+            continue
+        return "met", ""
+    return "unknown", hint
 
 
 def _project_result(skill, action, projects):

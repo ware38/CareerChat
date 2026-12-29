@@ -3,7 +3,7 @@ import math
 
 from agent.fit import FitEvidence, assess_fit, prepare_evidence
 from agent.conditions import (
-    DURATION, compare_qualification, comparison_name, track_for, unrestricted,
+    DURATION, compare_qualification, comparison_name, technical_proof, track_for, unrestricted,
 )
 
 
@@ -62,7 +62,7 @@ def _rate(results, *, after_one_improvement=False):
     return met / len(results)
 
 
-def _summarize(role, checks, fit, details):
+def _summarize(role, checks, fit, notes):
     if not checks:
         return f"{role}에서 해당 전형에 적용할 요건을 찾지 못했습니다."
 
@@ -71,14 +71,22 @@ def _summarize(role, checks, fit, details):
     if fit.items:
         lines.append("직접 수행 100점, 보유 기술·관련 수강·인턴 참여 50점, 자격증 지식은 기준에 따라 50점 또는 100점. "
                      "인턴은 본인 결과물이 있으면 100점이며, 근거가 부족한 역량도 0점으로 계산합니다.")
+        lines.append("")
     for item in fit.items:
         value = "0점 · 근거 부족" if item.points is None else f"{item.score}점"
-        if checks[item.check_index]["result"] == "unknown" and DURATION.search(item.evidence):
-            value = f"역량 {value} · 수행 기간은 별도 확인"
+        check = checks[item.check_index]
+        if check["result"] == "unknown" and item.score:
+            if DURATION.search(check["evidence"]):
+                value = f"역량 {value} · 수행 기간은 별도 확인"
+            elif item.score == 100:
+                value += " · 원문 조건은 추가 확인 필요"
         lines.append(f"- {item.name} · {value} ({item.reason})")
     results = [c["result"] for c in checks if c["kind"] == "required"]
     if results:
         percent = round(_rate(results) * 100, 1)
+        if fit.items:
+            lines.extend(["", "직무적합도는 세부 역량의 평균이에요. 필수 요건은 한 문장에 여러 역량이 있어도 "
+                          "한 건으로 세고, 기간 등 모든 조건에 근거가 있어야 충족으로 봐요.", ""])
         lines.append(
             f"필수 요건 충족률 {percent:g}% · 필수 {len(results)}건 중 "
             f"{results.count('met')}건 충족, 미충족 {results.count('unmet')}건, "
@@ -99,9 +107,9 @@ def _summarize(role, checks, fit, details):
             f"{preferred.count('unknown')}건 확인 필요입니다."
         )
     for kind, label in (("required", "필수"), ("preferred", "우대")):
-        notes = [note for category, note in details if category == kind]
-        if notes:
-            lines.append(f"{label} · 추가 확인: " + " / ".join(notes[:3]))
+        hints = [note for check, note in zip(checks, notes) if check["kind"] == kind and note]
+        if hints:
+            lines.append(f"{label} · 추가 확인: " + " / ".join(hints[:3]))
     return "\n".join(lines)
 
 
@@ -154,17 +162,21 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=
     def verify_years(bounds):
         return _check_years(job, bounds, profile.get("experience_years"))
 
+    prepared = scoring_profile(profile)
     checks = []
-    details = []
+    notes = []
     for req in requirements:
         check_years = verify_years if career == "경력" and req["kind"] == "required" else None
         result, hint = compare_qualification(req["evidence"], profile, check_years=check_years)
         label = comparison_name(req["name"], req["evidence"])
         if result == "unknown":
             result = confirmed.get((req["kind"], label, req["evidence"]), "unknown")
+        if result == "unknown":
+            proof = technical_proof(req["evidence"], prepared["_fit_evidence"].projects)
+            if proof:
+                result, hint = proof
 
-        if result == "unknown" and hint and hint != req["evidence"].strip():
-            details.append((req["kind"], hint))
+        notes.append(hint if result == "unknown" and hint != req["evidence"].strip() else "")
         checks.append({
             "kind": req["kind"],
             "name": label,
@@ -172,8 +184,8 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=
             "result": result,
         })
 
-    fit = assess_fit(checks, scoring_profile(profile))
-    reply = make_reply("ok", _summarize(job["role"], checks, fit, details), [source], checks)
+    fit = assess_fit(checks, prepared)
+    reply = make_reply("ok", _summarize(job["role"], checks, fit, notes), [source], checks)
     if include_fit:
-        reply["fit"] = fit.as_dict()
+        reply["fit"] = dict(fit.as_dict(), check_notes=notes)
     return reply

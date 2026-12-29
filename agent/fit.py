@@ -194,6 +194,9 @@ def _points(text, projects):
                 return 100, "직접 수행 경험 · " + ", ".join(sorted(need.skills & actual.skills or need.skills))
             if partial:
                 best = (50, partial)
+            elif ("rest" in need.concepts and "rest" not in actual.concepts
+                  and "api" in actual.skills and "개발" in actual.actions and best[0] is None):
+                best = (None, "API 개발 경험은 있지만 REST 방식인지 확인이 필요해요")
             continue
         if actions == ["활용"] and re.search(r"설계|구축|개발|쿼리|사용|활용|운영", entry):
             return 100, "도구를 활용한 실습·업무"

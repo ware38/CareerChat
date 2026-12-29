@@ -39,7 +39,19 @@ def requests_analysis(message):
 
 
 def _work_key(value):
+    # 비교할 때만 쉼표를 공백으로 본다. 숫자 사이의 쉼표와 Node.js 등의 점은 유지한다.
+    value = re.sub(r"(?<!\d)[,，]|[,，](?!\d)", " ", value)
     return " ".join(value.casefold().split()).rstrip(".!")
+
+
+def visible_projects(entries):
+    """이전 대화에서는 저장본을 건드리지 않고 절 구분이 남은 문장을 한 번만 보여준다."""
+    unique = {}
+    for entry in entries:
+        key = _work_key(entry)
+        if key not in unique or ("," in entry and "," not in unique[key]):
+            unique[key] = entry
+    return list(unique.values())
 
 
 def recover_profile(changes, message):
@@ -73,8 +85,9 @@ def recover_work(changes, message):
         work = part[:end]
         if UNCERTAIN.search(work) or NOT_MY_WORK.search(work):
             continue
-        # 같은 발화에서 모델이 기술명 또는 작업의 일부만 따로 담은 경우 원문을 한 번만 남긴다.
+        # 모델이 추출한 문장과 그 일부보다 사용자 원문을 우선해 수행·수강 절을 보존한다.
         covered = {m[0].casefold() for m in TECH.finditer(work)}
+        covered.add(_work_key(work))
         covered.update(_work_key(part) for part in project_clauses(work))
         projects = [p for p in changes.get("projects", []) if _work_key(p) not in covered]
         changes["projects"] = [*projects, work]

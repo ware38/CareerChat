@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agent.programs import HEADER  # noqa: E402
+from agent.profile import visible_projects  # noqa: E402
 from agent.resume import rows_from, spoken  # noqa: E402
 from agent.roadmap import build_roadmap  # noqa: E402
 from frontend import history
@@ -82,7 +83,7 @@ def profile_form(dialog):
 
 def show_history(dialog):
     """적합도 계산에 쓰는 이력. 고치는 곳은 '내 이력' 화면 한 곳이다."""
-    rows, said = rows_from(dialog.profile), spoken(dialog.profile)
+    rows, said = rows_from(dialog.profile), visible_projects(spoken(dialog.profile))
     with st.sidebar.expander(f"내 이력 {len(rows) + len(said)}개", expanded=bool(rows or said)):
         for row in rows:
             st.markdown(f"- {row['type']} · {row['name']}")
@@ -139,8 +140,10 @@ def show_turn(turn, dialog, latest):
             # 요건별 집계는 아래 그룹 제목에 표시하되 상담 질문과 안내는 그대로 둔다.
             if answer.startswith(f"{job['role']} 지원 요건을 비교했습니다.\n"):
                 st.markdown(f"**{job['company']} · {job['role']}**")
-                answer = "\n".join(line for line in answer.splitlines()[1:]
-                                   if not line.startswith(("필수 요건 중 ", "우대 요건 중 ")))
+                skip = ("필수 요건 중 ", "우대 요건 중 ")
+                if turn.get("check_notes"):
+                    skip += ("필수 · 확인 필요:", "필수 · 미충족:", "필수 · 추가 확인:", "우대 · 추가 확인:")
+                answer = "\n".join(line for line in answer.splitlines()[1:] if not line.startswith(skip))
         if answer:
             {"error": st.error, "no_data": st.info}.get(reply["status"], st.markdown)(answer)
         if reply["status"] != "ok":
@@ -153,7 +156,7 @@ def show_turn(turn, dialog, latest):
             if goal:
                 show_goal(turn, dialog, f"goal{len(dialog.turns)}-{st.session_state.form_version}-")
         elif reply["checks"]:
-            show_checks(reply["checks"])
+            show_checks(reply["checks"], turn.get("check_notes"))
             if latest and dialog.job_id and st.button("이 공고의 준비 로드맵 보기"):
                 queue("이 공고의 준비 로드맵과 자격증 일정을 알려줘", "roadmap")
         elif turn.get("references"):

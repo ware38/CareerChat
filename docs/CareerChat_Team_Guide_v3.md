@@ -59,6 +59,7 @@ if analysis["status"] == "ok" and analysis["checks"]:
 | 필드 | 의미 |
 |---|---|
 | `fit.rate` | 0~1의 필수 역량 평균. 평가할 역량이 없으면 null |
+| `fit.check_notes` | `checks` 순서에 맞춘 추가 확인 안내. 안내가 없으면 빈 문자열. 이전 대화에는 이 필드가 없을 수 있다. |
 | `fit.items[].check_index` | 같은 응답의 `checks`에서 0부터 시작하는 위치. 한 요건의 독립적인 기술 절은 같은 위치를 공유 |
 | `name`, `evidence`, `reason` | 표시 이름, 공고의 해당 구절, 점수 근거 |
 | 기술과 작업 | `skills`는 기술 코드, `actions`는 작업, `concepts`는 세부 개념, `level`은 요구 수준 |

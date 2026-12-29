@@ -1,0 +1,100 @@
+"""실제 공고의 세부 역량 점수와 원문 단위 지원 조건 판정을 함께 검증한다."""
+import unittest
+from functools import partial
+
+from agent.analysis import analyze_skills
+from agent.dialog import Dialog
+from frontend.roadmap import _check_row
+
+
+LOCK = "RDBMS Lock 메커니즘 및 트랜잭션 격리 수준에 대한 이해를 보유하신 분"
+LOCK_WORK = "MySQL에서 잠금과 트랜잭션 격리수준을 테스트했어"
+BACKEND = "Java 및 Spring(Spring Boot)을 활용한 백엔드 서비스 및 REST API 개발 경험이 있으신 분"
+BACKEND_WORK = "Java와 Spring Boot로 백엔드 서비스와 REST API를 직접 개발했어"
+
+
+class TechnicalEligibilityTest(unittest.TestCase):
+    def analyze(self, evidence, project, expected, **extra):
+        req = dict(kind="required", name=evidence, evidence=evidence, applies_to="공통")
+        job = dict(posting_job_id=101, role="개발", requirements=[req])
+        profile = dict(career="경력", projects=[project], **extra)
+        reply = analyze_skills(101, profile, job=job, include_fit=True)
+        self.assertEqual(reply["status"], "ok")
+        check, = reply["checks"]
+        self.assertEqual(check["evidence"], evidence)
+        self.assertEqual(check["result"], expected)
+        items = reply["fit"]["items"]
+        for item in items:
+            self.assertEqual(item["check_index"], 0)
+        return [item["score"] for item in items]
+
+    def test_lock_and_isolation_demonstrated_together(self):
+        for project in (LOCK_WORK, "PostgreSQL의 락과 transaction isolation level을 분석했어"):
+            with self.subTest(project=project):
+                self.assertEqual(self.analyze(LOCK, project, "met"), [100])
+
+    def test_lock_requires_both_concepts_and_own_experience(self):
+        for project in (
+            "MySQL 데이터베이스를 2년간 운영했어",
+            "MySQL에서 Lock 경합을 분석했어",
+            "MySQL에서 트랜잭션 격리 수준을 테스트했어",
+            "MySQL 잠금과 트랜잭션 격리 수준 테스트 강의를 수강했어",
+            "팀원이 MySQL에서 잠금과 트랜잭션 격리수준을 테스트했어",
+            "MySQL에서 잠금과 트랜잭션 격리수준을 테스트하지 않았어",
+        ):
+            with self.subTest(project=project):
+                self.assertNotIn(100, self.analyze(LOCK, project, "unknown"))
+
+    def test_interview_answer_takes_precedence_over_technical_match(self):
+        answer = dict(kind="required", name=LOCK, evidence=LOCK, result="unmet")
+        session = dict(job_id=101, career="경력", answers=[answer])
+        self.assertEqual(self.analyze(LOCK, LOCK_WORK, "unmet", _learning=session), [0])
+
+    def test_order_api_alone_does_not_establish_rest(self):
+        project = "Python 강의를 수강했고, Java와 Spring Boot로 주문 API를 직접 개발했어"
+        service, api = self.analyze(BACKEND, project, "unknown")
+        self.assertEqual(service, 100)
+        self.assertLess(api, 100)
+
+    def test_explicit_backend_and_rest_work_meets_one_combined_requirement(self):
+        self.assertEqual(self.analyze(BACKEND, BACKEND_WORK, "met"), [100, 100])
+        self.assertEqual(self.analyze(BACKEND, BACKEND_WORK.replace("REST API", "RESTful API"), "met"), [100, 100])
+
+    def test_two_separate_projects_or_an_extra_constraint_need_review(self):
+        self.analyze(BACKEND, "Java와 Spring Boot로 백엔드 서비스를 개발했어. Python으로 REST API를 개발했어", "unknown")
+        self.analyze(BACKEND, BACKEND_WORK.replace("Spring Boot", "Spring"), "unknown")
+        self.analyze(LOCK + " 및 학사 학위 보유자", LOCK_WORK, "unknown")
+        self.analyze(LOCK, "MySQL 잠금 테스트 경험. MySQL 트랜잭션 격리 수준 분석 경험", "unknown")
+
+    def test_selected_job_keeps_notes_aligned_without_changing_v3_checks(self):
+        job = dict(role="개발", posting_job_id=101, requirements=[
+            dict(name=text, evidence=text, applies_to="공통", kind=kind)
+            for text, kind in [("Git", "preferred"), (BACKEND, "required"), (LOCK, "required")]
+        ])
+        dialog = Dialog(None, partial(analyze_skills, job=job, include_fit=True), None)
+        dialog.job_id = 101
+        dialog.profile["projects"] = ["Java와 Spring Boot로 주문 API를 개발했어", LOCK_WORK]
+        turn = dialog.ask("이 공고 분석해줘", action="analyze")
+        reply = turn["reply"]
+        self.assertEqual(set(reply), {"status", "answer", "sources", "checks", "stats"})
+        self.assertIn("REST 방식인지", reply["answer"])
+        self.assertIn("필수 요건 충족률 50%", reply["answer"])
+        self.assertEqual(len(turn["check_notes"]), 3)
+        self.assertIn("REST API", turn["check_notes"][1])
+        self.assertEqual(turn["check_notes"][2], "")
+        check = reply["checks"][1]
+        self.assertIn("확인할 내용", _check_row(check, turn["check_notes"][1]))
+        self.assertNotIn("확인할 내용", _check_row(check))
+        self.assertIn("&lt;내용&gt;", _check_row(check, "<내용>"))
+
+    def test_total_experience_does_not_prove_a_specific_work_duration(self):
+        for evidence, project in (
+            ("RDBMS Lock 및 트랜잭션 격리 수준 테스트 경험 3년 이상", LOCK_WORK),
+            (BACKEND.replace("개발 경험이", "개발 경험이 3년 이상"), BACKEND_WORK),
+        ):
+            with self.subTest(evidence=evidence):
+                self.analyze(evidence, project, "unknown", experience_years=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -130,6 +130,8 @@ class Dialog:
                 job = reply["sources"][0]
                 title = " · ".join(s for s in (job.get("company"), job["role"]) if s)
                 reply["answer"] = f"{title}\n\n{FIT_GUIDE}"
+            elif (analysis.get("fit") or {}).get("check_notes"):
+                turn["check_notes"] = analysis["fit"]["check_notes"]
             return reply
         turn["analysis"], turn["profile"] = analysis, deepcopy({
             k: v for k, v in profile.items() if not k.startswith("_") or k == "_learning"})  # 상담에서 확인한 답도 같은 점수를 내는 데 쓴다
