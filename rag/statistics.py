@@ -5,7 +5,8 @@ from functools import lru_cache
 
 from database.connection import run
 from rag.profile import CERTIFICATE, TECH, skill_key
-from rag.occupations import DB_ROLE, LABEL_CODES, ROLE_LABELS, role_category
+from rag.occupations import ROLE_LABELS, role_category
+from rag.recommend import title_matches
 
 
 def fill_sizes(db, rows):
@@ -37,25 +38,10 @@ def group(role):
 
 
 def for_role(rows, role):
-    """직무군 표와 같은 분류를 적용하고, 세부 직무명은 원래 제목에서 찾는다."""
+    """추천 카드의 희망 직무군과 같은 범위만 집계한다."""
     if not role or role == "전체":
         return rows
-    codes, titles = set(), []
-    for name in role.split(" / "):
-        key = "".join(name.casefold().split())
-        if DB_ROLE.fullmatch(name.strip()):
-            codes.add("database_admin")
-        elif key in ("보안", "정보보호"):
-            codes.add("security")
-        elif key in LABEL_CODES:
-            codes.add(LABEL_CODES[key])
-        elif key:
-            titles.append(name.strip().casefold())
-
-    def matches(title):
-        return (codes and role_category(title) in codes) or any(t in title.casefold() for t in titles)
-
-    return [row for row in rows if matches(row["role"] or "")]
+    return [row for row in rows if title_matches(role, row["role"])]
 
 
 def keyword_key(term):

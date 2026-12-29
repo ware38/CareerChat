@@ -83,11 +83,13 @@ def show_excerpt(excerpt):
             st.text("\n".join(lines[3:]))
 
 
-def show_jobs(rows, dialog, latest):
+def show_jobs(rows, dialog, latest, related_ids=None):
     for i, row in enumerate(rows, 1):
         with st.container(border=True):
             st.markdown(f"**{i}. {row['company']} · {row['role']}**")
             details = [row["location"], row["career"], row["employment_type"]]
+            if related_ids is not None:
+                details.insert(0, "관련 직무" if row["posting_job_id"] in related_ids else "희망 직무군")
             st.caption(" · ".join(v or "미기재" for v in details))
             if row.get("similarity") is not None:
                 st.caption(f"검색어와 가장 가까운 요건 · 유사도 {row['similarity']:.3f}")
@@ -136,7 +138,7 @@ def show_turn(turn, dialog, latest):
                     if row["url"]:
                         st.link_button("원문 확인", row["url"])
         else:
-            show_jobs(reply["sources"], dialog, latest)
+            show_jobs(reply["sources"], dialog, latest, reply.get("related_job_ids"))
         if reply["stats"]:
             s = reply["stats"]
             st.caption(f"{s['skill']} 언급: 모집 직무 {s['total']}개 중 {s['matched']}개")

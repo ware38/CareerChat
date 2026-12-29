@@ -2,7 +2,7 @@
 import re
 
 from agent.tools import LookupFilters
-from rag.recommend import embedding_query
+from rag.recommend import embedding_query, requested_role
 
 FIT_GUIDE = "보유 기술, 자격증 또는 프로젝트 경험을 알려 주시면 직무적합도를 비교할 수 있어요."
 
@@ -63,7 +63,7 @@ def search_profile(profile):
     return {key: profile[key] for key in ("career", "experience_years") if profile.get(key) is not None}
 
 
-def personalized_search(args, profile, changes=None):
+def personalized_search(args, profile, changes=None, *, interest=None):
     """기존 v3 검색 함수에 넘길 필터와 임베딩 검색어를 만든다."""
     filters = dict(profile.get("required_filters") or {})
     if profile.get("career") in ("신입", "경력"):
@@ -74,14 +74,22 @@ def personalized_search(args, profile, changes=None):
     if changes:
         # 한 문장에서 모델이 같은 희망 조건을 조회 필터로도 보낼 수 있다.
         for key in (changes.get("preferences", {}) | changes.get("required_filters", {})):
-            if key in current and current[key] in preferences.get(key, []):
+            if key != "role" and key in current and current[key] in preferences.get(key, []):
                 current.pop(key)
+    # 희망 직무 질문에 명시한 이번 지역은 프로필의 선호 지역과 중복되어도 유지한다.
+    filters.update(interest or {})
     filters.update(current)
     filters = LookupFilters.model_validate(filters).model_dump(exclude_none=True)
 
     if args.get("certificates") or args.get("skills") or args.get("requirement_type"):
         # 공고에 명시된 요건 검색에는 프로필을 임베딩 검색어로 추가하지 않는다.
         return dict(args, filters=filters)
+    # 직무는 임베딩과 후보 정렬에 쓴다. 기술을 합치기 전에 직무명을 분리해 둔다.
+    role = requested_role(filters.get("role"), args.get("query"))
+    if not role and not args.get("query") and preferences.get("role"):
+        role = requested_role(" / ".join(preferences["role"]))
+    if role:
+        filters["role"] = role
     terms = []
     for key, choices in preferences.items():
         if key not in filters and isinstance(choices, list):

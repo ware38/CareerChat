@@ -1,6 +1,8 @@
 """수집·추천·통계에서 공유하는 직무명과 직무군 기준."""
 import re
 
+from rag.chat.intent import role_key
+
 
 BUSINESS = {
     "마케팅": r"마케팅|마케터|marketing|marketer",
@@ -103,6 +105,20 @@ ROLE_LABELS = {
 # DBA는 기존 DB_ROLE의 단어 경계와 별칭 규칙만 사용한다.
 LABEL_CODES = {"".join(label.casefold().split()): code for code, label in ROLE_LABELS.items()
                if code != "database_admin"}
+
+
+def role_code(name):
+    """직무군 이름과 명확한 별칭만 변환한다. 해외영업 등 세부 직무는 넓히지 않는다."""
+    if DB_ROLE.fullmatch(name.strip()):
+        return "database_admin"
+    key = "".join(name.casefold().split())
+    if key in ("보안", "정보보호"):
+        return "security"
+    if key in ("서버개발", "서버개발자", "백앤드"):
+        return "backend"
+    if key in ("프론트엔드개발자", "frontend", "frontenddeveloper", "frontendengineer"):
+        return "frontend"
+    return LABEL_CODES.get(key) or LABEL_CODES.get(role_key(name))
 
 
 def role_category(title):

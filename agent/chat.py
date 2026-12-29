@@ -7,7 +7,9 @@ from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import ModelReplyError, explain_jobs, get_client, select_tool
 from agent.profile import FIT_GUIDE, describe_search, has_fit_evidence, personalized_search, remember, search_profile
-from agent.search_context import check_search_request, merge_search, previous_search, search_snapshot
+from agent.search_context import (check_search_request, check_statistics_request, interest_scope, merge_search,
+                                  previous_search, search_snapshot)
+from rag.recommend import requested_role, title_matches
 
 
 ASK_INTEREST = "어떤 일을 해 보고 싶으세요? 아직 모르겠다면 원하는 근무 지역이나 해 본 일 한 가지만 알려 주세요."
@@ -72,9 +74,7 @@ def _score_candidates(hits, profile):
 
 
 def _recommend(hits, profile, limit, role=""):
-    """산정 가능 여부, DBA 우선 여부, 점수 순으로 정렬한다. 동률이면 기존 검색 순서다."""
-    from rag.recommend import database_role
-
+    """산정 가능 여부, 희망 직무군, 점수 순으로 정렬한다. 동률이면 기존 검색 순서다."""
     profile = scoring_profile(profile)
     ranked = _score_candidates(hits[:PERSONAL_WINDOW], profile)
     if len(hits) > PERSONAL_WINDOW and sum(rate is not None for rate, _, _ in ranked) < limit:
@@ -82,8 +82,7 @@ def _recommend(hits, profile, limit, role=""):
     if not ranked:
         return make_reply("no_data", "공고 상세 정보가 변경됐어요. 다시 검색해 주세요.")
 
-    db_request = database_role(role)
-    ranked.sort(key=lambda row: (row[0] is None, db_request and not database_role(row[1]["role"]),
+    ranked.sort(key=lambda row: (row[0] is None, bool(role) and not title_matches(role, row[1]["role"]),
                                  -(row[0] or 0)))
     total = len(ranked)
     ranked = ranked[:limit]
@@ -93,14 +92,8 @@ def _recommend(hits, profile, limit, role=""):
         intro = "표시된 공고는 모두 직무적합도 산정을 보류했어요. 아래에서 공고별 사유를 확인해 주세요."
     else:
         intro = f"후보 {total}건 중 적합도를 계산한 공고 {len(rates)}건을 보여드려요."
-        if db_request:
-            direct = sum(database_role(hit["role"]) for _, hit, _ in ranked[:len(rates)])
-            if direct:
-                intro += f" DB 엔지니어·DBA {direct}건을 먼저 표시해요."
-            else:
-                intro += " 적합도를 계산할 수 있는 DB 엔지니어·DBA 공고가 없어 관련 직무를 보여드려요."
         if any(rates):
-            intro += " 같은 직무 그룹에서는 적합도가 높은 순서예요." if db_request else " 직무적합도가 높은 순서예요."
+            intro += " 같은 직무 그룹에서는 적합도가 높은 순서예요." if role else " 직무적합도가 높은 순서예요."
         else:
             intro += " 산정한 결과가 모두 0%여서 검색 순서를 유지했어요."
         intro += " 근거가 부족한 역량은 0점으로 계산해요."
@@ -108,10 +101,27 @@ def _recommend(hits, profile, limit, role=""):
             intro += f" 산정을 보류한 공고 {deferred}건은 목록 끝에 덧붙였어요."
     lines = [intro]
     for i, (_, hit, reason) in enumerate(ranked, 1):
-        if db_request and not database_role(hit["role"]):
+        if role and not title_matches(role, hit["role"]):
             reason = "관련 직무 · " + reason
         lines.append(f"{i}. {hit['company']} · {hit['role']} — {reason}")
     return make_reply("ok", "\n\n".join(lines), [hit for _, hit, _ in ranked])
+
+
+def _label_roles(reply, role, ranked):
+    """표시한 카드만 집계한다. 별도 메타데이터를 써서 분석용 Source 규격을 유지한다."""
+    rows = reply["sources"]
+    if not role or not rows:
+        return
+    related = [r["posting_job_id"] for r in rows if not title_matches(role, r["role"])]
+    reply["related_job_ids"] = related
+    if not related:
+        return
+    direct = len(rows) - len(related)
+    if direct:
+        notice = f"표시한 {len(rows)}건 중 ‘{role}’ 직무군은 {direct}건이고, 나머지 {len(related)}건은 관련 직무예요."
+    else:
+        notice = f"이번 추천 목록에 ‘{role}’ 직무군 공고는 없어요. 관련 직무 {len(related)}건을 참고해 주세요."
+    reply["answer"] = notice + ("\n\n" + reply["answer"] if ranked else "")
 
 
 def _statistics(args):
@@ -203,7 +213,9 @@ def _model_context(message, profile, job_id, personal_request, study, previous, 
     else:
         selection = "공고 한 건이 이미 선택되어 있다. 이 공고에 관한 질문은 이름이나 번호를 되묻지 말고 도구를 호출한다."
     if profile.get("_asking_interest"):
-        selection += "\n직전에 희망 직무나 보유 기술을 물었다. 답을 주면 save_profile에 기록한다. 서버가 이어서 추천한다."
+        selection += ("\n직전에 희망 직무나 보유 기술을 물었다. 답을 주면 search_jobs(use_profile=true)로 이어간다. "
+                      "희망 직무와 근무 지역은 filters.role, filters.location에 담고 신입·경력과 보유 기술은 "
+                      "profile_update에 담는다. 기술명만 보고 직무를 추측하지 않는다.")
     if personal_request:
         selection += "\n지금은 맞춤 공고 추천 요청이다. 이번 발화에서 새로 밝힌 조건은 profile_update에 넣고 filters에는 일회성 필수 조건만 넣는다."
     if study:
@@ -216,7 +228,7 @@ def _model_context(message, profile, job_id, personal_request, study, previous, 
     if previous:
         context = json.dumps({"조건": previous, "직전 결과 수": result_count}, ensure_ascii=False)
         inputs.insert(0, {"role": "assistant", "content": "직전 검색 " + context})
-    last_stats = profile.pop("_last_stats", None)
+    last_stats = profile.get("_last_stats")
     if last_stats:
         inputs.insert(-1, {"role": "assistant", "content": "직전 통계 조건 " + json.dumps(last_stats, ensure_ascii=False)})
         selection += ("\n직전 통계를 '표로 보여줘'처럼 형식만 바꿔 달라면 skill, filters, requirement_type을 "
@@ -235,7 +247,7 @@ def _references(message, role, profile):
     return dict(make_reply("ok", result["answer"]), references=result["sources"])
 
 
-def _search(args, message, profile, *, personal, study):
+def _search(args, message, profile, *, personal, study, interest=None):
     """검색 조건을 정리하고, 맞춤 추천에만 후보 확장과 직무적합도 평가를 적용한다."""
     if study:
         learning.clean_study_terms(args)
@@ -244,13 +256,14 @@ def _search(args, message, profile, *, personal, study):
     user_query = args["query"]
     if personal:
         remember(profile, changes, message)
-        args = personalized_search(args, profile, changes)
+        args = personalized_search(args, profile, changes, interest=interest)
         criteria = any(args.get(k) for k in ("query", "filters", "skills", "certificates", "requirement_type"))
         if study:
             if not criteria:
                 return learning.ask_condition(profile)
             return learning.explore(profile, args)
-        if learning.only_conditions(profile) and not re.search("공고|추천|찾아|검색|지원|채용", message):
+        if (learning.only_conditions(profile) and not args.get("filters", {}).get("role")
+                and not re.search("공고|추천|찾아|검색|지원|채용", message)):
             return learning.ask_goal(profile)
         if not criteria:
             profile["_asking_interest"] = True
@@ -260,14 +273,15 @@ def _search(args, message, profile, *, personal, study):
 
     # 검색 범위와 화면에 표시할 개수를 분리한다. 후속 검색에는 요청 개수만 보존한다.
     rank_by_fit = personal and has_fit_evidence(profile)
+    role = requested_role(args.get("filters", {}).get("role"), user_query)
     lookup = dict(args, top_k=PERSONAL_WINDOW, include_reserve=True) if rank_by_fit else args
     reply = _execute("search_jobs", lookup, profile, None)
     if rank_by_fit and reply["sources"]:
         scoring = dict(profile)
         if args.get("filters", {}).get("career"):
             scoring["career"] = args["filters"]["career"]
-        role = args.get("filters", {}).get("role") or args.get("query", "")
         reply = _recommend(reply["sources"], scoring, args.get("top_k", 5), role)
+    _label_roles(reply, role, rank_by_fit)
     if personal and reply["sources"]:
         if not rank_by_fit:
             reply["answer"] += " " + FIT_GUIDE
@@ -286,11 +300,16 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
     """도구를 선택한 뒤 요청된 기능 한 가지만 실행한다."""
     previous, ids = previous_search(profile)
     inputs, guidance = _model_context(message, profile, job_id, personal_request, study, previous, len(ids))
+    last_stats = profile.pop("_last_stats", None)
     call = select_tool(client, inputs, guidance, force_search=personal_request)
     if isinstance(call, str):
         return make_reply("ok", call)
 
     name, args = call.name, call.args
+    if name in ("get_skill_stats", "summarize_jobs"):
+        check_statistics_request(args, message, last_stats)
+        if "group_by" in args:
+            name = "summarize_jobs"
     if name in ("save_profile", "search_jobs") and SAVE_ONLY.search("".join(message.split())):
         # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
         changes = args if name == "save_profile" else args.get("profile_update", {})
@@ -303,12 +322,15 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         return dict(make_reply("ok", ""), action="analyze" if name == "analyze_skills" else "roadmap")
     if name == "find_references":
         return _references(message, args["role"], profile)
+    interest = interest_scope(message) if profile.get("_asking_interest") else {}
     if name == "search_jobs":
         check_search_request(args, message)
         args = merge_search(args, previous, ids)
         if args is None:
             return make_reply("ok", "이어갈 공고 목록이 없어요. 희망 조건을 알려 주시면 새로 찾을게요.")
     elif name == "save_profile":
+        if interest:
+            args.setdefault("preferences", {}).setdefault("role", interest["role"])
         if not any(args.values()) and "experience_years" not in args:
             return make_reply("ok", ASK_INTEREST)
         remember(profile, args, message)
@@ -320,13 +342,13 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         name, args = "search_jobs", {"query": "", "top_k": 5, "use_profile": True}
 
     if name == "search_jobs":
-        personal = args.pop("use_profile") or personal_request or bool(args.get("profile_update"))
-        reply = _search(args, message, profile, personal=personal, study=study)
-        if personal:
+        personal = args.pop("use_profile") or personal_request or bool(args.get("profile_update")) or bool(interest)
+        reply = _search(args, message, profile, personal=personal, study=study, interest=interest)
+        if personal or reply.get("related_job_ids"):
             return reply
     else:
         reply = _execute(name, args, profile, job_id)
-    if name in ("get_skill_stats", "summarize_jobs") and reply["status"] == "ok":
+    if name in ("get_skill_stats", "summarize_jobs") and reply["status"] in ("ok", "no_data"):
         profile["_last_stats"] = args
     # 점수, 통계, 로드맵은 서버가 계산한 결과를 그대로 보여 준다.
     if name in ("search_jobs", "get_job_detail") and reply["sources"]:

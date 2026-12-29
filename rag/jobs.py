@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import closing
 from database.connection import DEMO_DB, connect, run
 from rag import statistics, vectors
-from rag.recommend import database_role, conditions, eligible, embedding_query, similarity_order, title_matches
+from rag.recommend import conditions, eligible, embedding_query, requested_role, similarity_order, title_matches
 
 FIELDS = {"role", "location", "career", "employment_type", "company_size", "sector"}
 
@@ -212,9 +212,11 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
     if terms or requirement_type:
         rows = _matching(rows, requirement_type, terms)
     ordered = similarity_order(rows)
-    if semantic and database_role(role or query):
-        # 자격증 우대 문장 때문에 DBA가 후보 밖으로 밀리지 않게 한다.
-        ordered.sort(key=lambda row: not database_role(row["role"]))
+    target = requested_role(role, query) if semantic else ""
+    if target:
+        # 먼저 후보 수를 자르면 기술·자격증만 일치하는 공고가 희망 직무를 밀어낸다.
+        # 두 그룹 안에서는 기존 유사도와 동점 순서를 유지한다.
+        ordered.sort(key=lambda row: not title_matches(target, row["role"]))
     # 맞춤 검색만 동일한 임베딩·정형 필터로 두 묶음을 추가 확보한다.
     # 처음 한 묶음에서 평가 가능한 공고가 충분하면 예비 후보를 채점하지 않는다.
     return ordered[:top_k * 3 if include_reserve else top_k]

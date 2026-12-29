@@ -1,12 +1,14 @@
 """공통 검색 조건, 임베딩 검색어, 포지션별 유사도 순위."""
 from rag.regions import matches
-from rag.occupations import role_match, role_category
+from rag.occupations import DB_ROLE, SPECIALTIES, role_match, role_category, role_code
+from rag.profile import CERTIFICATE, TECH
 from rag.chat.intent import role_key
 
 
 # 팀 API의 필드명과 채팅 Tool의 필드명을 한 곳에서 변환한다.
 ALIASES = {"location": "region", "career": "track", "employment_type": "employment",
            "experience_years": "years"}
+SPECIALTY_NAMES = {role_key(name): name for name in SPECIALTIES}
 
 
 def conditions(filters=None, profile=None):
@@ -78,11 +80,27 @@ def embedding_query(role, topic, skills=()):
     return text
 
 
-def database_role(text):
-    return role_category(text) == "database_admin"
+def requested_role(role, query=""):
+    """직무가 빠졌을 때도 검색어 전체가 직무명인 경우에만 직무군을 추론한다."""
+    name = (role or query or "").strip()
+    if not name or name in ("기타", "전체") or TECH.fullmatch(name) or CERTIFICATE.fullmatch(name):
+        return ""
+    if role or role_code(name) or role_key(name) in SPECIALTY_NAMES:
+        return name
+    # 기존 'DB 엔지니어 SQLD'와 같은 검색도 직무명만 분리한다.
+    db = DB_ROLE.search(name)
+    return db[0] if db and role_category(name) == "database_admin" else ""
 
 
 def title_matches(role, title):
-    if database_role(role) and database_role(title):
-        return True
-    return any(role_match(part, title, role_key) for part in role.split(" / "))
+    for part in role.split(" / "):
+        key = role_key(part)
+        if not key:
+            continue
+        code = role_code(part)
+        if code:
+            if role_category(title) == code:
+                return True
+        elif role_match(SPECIALTY_NAMES.get(key, part), title or "", role_key):
+            return True
+    return False

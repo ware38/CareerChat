@@ -16,6 +16,11 @@ def position(jid, title, size, *requirements):
     return dict(posting_job_id=jid, role=title, company_size=size, requirements=list(requirements))
 
 
+def tool(name, **args):
+    call = SimpleNamespace(type="function_call", name=name, arguments=json.dumps(args))
+    return SimpleNamespace(status="completed", output=[call], output_text="")
+
+
 class StatisticsTests(unittest.TestCase):
     def setUp(self):
         self.rows = [
@@ -82,6 +87,14 @@ class StatisticsTests(unittest.TestCase):
                 self.assertEqual(statistics.group(row["role"]), row["role"])
                 self.assertEqual(statistics.for_role(rows, row["role"]), [row])
 
+    def test_named_role_groups_in_statistics_match_search_cards(self):
+        from rag.recommend import title_matches
+
+        rows = [{"role": title} for title in ("서버 개발자", "백엔드 개발자", "데이터 분석가", "ML Engineer")]
+        for role, expected in [("백엔드 개발자", rows[:2]), ("Data Analyst", rows[2:3]), ("AI·ML", rows[3:])]:
+            self.assertEqual(statistics.for_role(rows, role), expected)
+            self.assertEqual([r for r in rows if title_matches(role, r["role"])], expected)
+
     def test_security_roles_and_ambiguous_titles(self):
         self.rows.extend([
             position(5, "경비 보안", None, req("SQL")),
@@ -127,11 +140,38 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(_summary(dict(group_by="all", skill="SQL"))["status"], "no_data")
 
     @patch("agent.chat.get_client")
-    def test_followup_passes_the_previous_tool_arguments_to_the_model(self, factory):
-        def tool(name, **args):
-            call = SimpleNamespace(type="function_call", name=name, arguments=json.dumps(args))
-            return SimpleNamespace(status="completed", output=[call], output_text="")
+    def test_missing_track_and_wrong_table_arguments_are_corrected(self, factory):
+        factory.return_value.__enter__.return_value.responses.create.side_effect = [
+            tool("get_skill_stats", skill="SQL", requirement_type="required"),
+            tool("summarize_jobs", group_by="role", skill="Java", requirement_type="preferred"),
+            tool("get_skill_stats", skill="Java"),
+        ]
+        profile = {}
+        first = chat("신입 공고 중 SQL을 필수로 요구하는 비율은 얼마야?", profile)
+        self.assertEqual(self.candidates.call_args.args[0]["track"], "신입")
+        self.assertEqual(first["stats"]["matched"], 1)
+        table = chat("표로도 보여줘", profile)
+        self.assertEqual(self.candidates.call_args.args[0]["track"], "신입")
+        self.assertIn("| 전체 | 4 | SQL 1개(25.0%) |", table["answer"])
+        self.assertEqual(chat("표로 보여줘", profile)["answer"], table["answer"])
 
+    @patch("agent.chat.get_client")
+    def test_empty_public_it_population_stays_empty_in_table(self, factory):
+        self.rows[:] = [position(1, "사무행정", "국내 공공기관·공기업", req("엑셀"))]
+        factory.return_value.__enter__.return_value.responses.create.side_effect = [
+            tool("get_skill_stats", skill="Java", filters={"company_size": "공공기관"}),
+            tool("summarize_jobs", group_by="all"),
+        ]
+        profile = {}
+        for message in ("공공기관 전산직에서 Java를 요구하는 비율은 얼마나 돼?", "표로 보여줘"):
+            reply = chat(message, profile)
+            self.assertEqual(reply["status"], "no_data")
+            self.assertEqual(profile["_last_stats"]["filters"],
+                             {"company_size": "국내 공공기관·공기업", "role": "전산직"})
+            self.assertEqual(profile["_last_stats"]["skill"], "Java")
+
+    @patch("agent.chat.get_client")
+    def test_followup_passes_the_previous_tool_arguments_to_the_model(self, factory):
         create = factory.return_value.__enter__.return_value.responses.create
         scope = dict(skill="정보처리기사", requirement_type="preferred", filters={"location": "서울"})
         create.side_effect = [

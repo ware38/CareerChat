@@ -15,6 +15,39 @@ class EmbeddingQueryTest(unittest.TestCase):
         self.candidates = self.enterContext(patch.object(jobs, "candidates", return_value=[]))
         self.embed = self.enterContext(patch.object(jobs.vectors, "query_vector", return_value=("demo", [1])))
 
+    def test_role_group_before_limit_preserves_similarity_and_scope(self):
+        self.candidates.return_value = [
+            dict(posting_job_id=i, role=name, requirements=[dict(similarity=sim)])
+            for i, name, sim in [(1, "영업", .92), (2, "백엔드 개발자", .53), (3, "서버 개발자", .62),
+                                 (4, "풀스택 개발자", .78)]]
+
+        def ids(role, **kwargs):
+            rows = jobs.search_rows("Java", {"role": role}, **kwargs)
+            return [r["posting_job_id"] for r in rows]
+
+        self.assertEqual(ids("백엔드", top_k=2), [3, 2])
+        self.assertEqual(ids("백엔드", within_ids=[1, 2, 4]), [2, 1, 4])
+        self.assertEqual(ids("백엔드 / 풀스택"), [4, 3, 2, 1])
+        self.assertEqual(ids("백엔드", targets=[1, 3]), [1, 3])
+        self.assertEqual(ids(None), [1, 4, 3, 2])
+
+    def test_specific_roles_do_not_expand_to_an_entire_industry(self):
+        from rag.recommend import requested_role, title_matches
+
+        for role, match, other in [
+            ("해외영업", "Global Sales", "국내영업"),
+            ("해외 영업", "해외영업 사원", "국내영업"),
+            ("보안", "정보보호 엔지니어", "시설보안"),
+            ("데이터 분석가", "Data Analyst", "데이터 엔지니어"),
+            ("Java 개발자", "Java 개발자", "소프트웨어 개발자"),
+            ("DB 엔지니어", "DBA", "DB 솔루션 영업"),
+        ]:
+            with self.subTest(role=role):
+                self.assertTrue(title_matches(role, match))
+                self.assertFalse(title_matches(role, other))
+        for term in ("SQL", "SQLD", "Java", "Python 분석 경험", "전체"):
+            self.assertEqual(requested_role(None, term), "")
+
     def test_chat_and_learning_embed_the_displayed_query_once(self):
         for route in ("chat", "learning"):
             with self.subTest(route=route):

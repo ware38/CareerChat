@@ -1,11 +1,32 @@
 """대화별 검색 조건과 결과 ID만 보관한다. 모델에는 ID를 전달하지 않는다."""
 import re
 
-from agent.tools import Search, LookupFilters
+from agent.tools import LookupFilters, Search, Summary
+from rag.occupations import ROLE_LABELS, SPECIALTIES
 from rag.profile import CERTIFICATE, skill_key
+from rag.regions import AREA, region_text
 
 FILTERS = set(LookupFilters.model_fields)
 FIELDS = {"filters", "query", "top_k", "skills", "certificates", "requirement_type", "use_profile"}
+ROLE_NAMES = [v for k, v in ROLE_LABELS.items() if k != "unclassified"] + list(SPECIALTIES)
+ROLE_NAMES += ["DB 엔지니어", "서버 개발자", "데이터 분석가", "백엔드 개발자", "프론트엔드 개발자"]
+ROLE_WORD = re.compile(r"(?<![가-힣a-z0-9])(" + "|".join(
+    re.escape(name).replace(r"\ ", r"\s*") for name in sorted(ROLE_NAMES, key=len, reverse=True)
+) + r")(?![a-z0-9])", re.I)
+
+
+def interest_scope(message):
+    """희망 직무 질문에 '서울에서 데이터 분석을 하고 싶어'처럼 답한 경우만 보완한다."""
+    text = region_text(message)
+    areas = list(AREA.finditer(text))
+    if len(areas) != 1 or re.search("무관|제외|말고|아닌|아니라|빼고|싫|않", text):
+        return {}
+    area = areas[0]
+    role = ROLE_WORD.search(text, area.end())
+    if (not role or not re.fullmatch(r"에서(?:만)?\s*", text[area.end():role.start()])
+            or not re.match(r"[을를]\s*하고\s*싶(?:어|다|습니다)", text[role.end():])):
+        return {}
+    return {"location": area[1], "role": role[1]}
 
 
 def _certificate_filters(args, changes, message):
@@ -34,21 +55,65 @@ def _certificate_filters(args, changes, message):
                 args.pop("skills")
 
 
+def _check_scope(args, message):
+    if re.search("제외|빼고|말고|해제|풀어|아닌|대신", message):
+        return
+    # 빠진 필드만 보완한다. 복수 직무, 직무 전환, 경험 소개는 모델이 해석한다.
+    text = region_text(message)
+    roles = list(ROLE_WORD.finditer(text))
+    clear = args.get("clear", [])
+    if (len(roles) == 1 and "role" not in clear and args.get("skill") != roles[0][1]
+            and re.match(r"\s*(?:(?:신입|경력)직?\s*)?(?:채용\s*)?공고", text[roles[0].end():])):
+        role = roles[0][1]
+        if role != args.get("query"):
+            args.setdefault("filters", {}).setdefault("role", role)
+        text = text.replace(role, "", 1)
+    areas = list(AREA.finditer(text))
+    if (len(areas) == 1 and areas[0].start() == 0 and not args.get("add_locations") and "location" not in clear
+            and re.match(r"(?:에서)?\s*(?:신입|경력|채용)?\s*공고", text[areas[0].end():])):
+        args.setdefault("filters", {}).setdefault("location", areas[0][1])
+    # '신입 공고'처럼 한 전형을 명시했는데 모델이 필터를 빠뜨린 경우만 보완한다.
+    track = re.search(r"(신입|경력)(?:직)?\s*(?:채용\s*)?공고", message)
+    if (track and len(set(re.findall("신입|경력", message))) == 1
+            and "무관" not in message and "career" not in clear):
+        filters = args.setdefault("filters", {})
+        if "experience_years" not in filters:
+            filters.setdefault("career", track[1])
+
+
+def check_statistics_request(args, message, previous=None):
+    """형식만 바꾸면 직전 통계를 재사용하고, 새 통계는 명시된 모집 범위만 보완한다."""
+    compact = "".join(message.split())
+    table_only = re.fullmatch(r"(?:그럼|그걸|이걸)?표로도?(?:다시)?(?:보여|정리해|만들어)?(?:줘|주세요)?[요.!?~]*", compact)
+    if table_only and isinstance(previous, dict) and previous:
+        # 브라우저에서 복원한 값도 이번 도구의 규격으로 검증한다.
+        scope = {"group_by": "all", **previous}
+        try:
+            restored = Summary.model_validate(scope).model_dump(exclude_none=True)
+        except ValueError:
+            return
+        args.clear()
+        args.update(restored)
+        return
+
+    _check_scope(args, message)
+    if re.search("무관|제외|빼고|말고|해제|풀어|아닌|대기업|중견기업|중소기업|사기업|민간", compact):
+        return
+    if (re.search(r"(?:공공기관|공기업)의?전산직", compact)
+            and not re.search(r"전산직(?:과|및|또는|이나|[·/,])", compact)
+            and args.get("skill") != "전산직"):
+        filters = args.setdefault("filters", {})
+        filters.setdefault("company_size", "국내 공공기관·공기업")
+        filters.setdefault("role", "전산직")
+
+
 def check_search_request(args, message):
     """도구가 놓치거나 프로필과 뒤바꾼 명시적 공고 조건만 원문과 대조한다."""
     count = re.search(r"(?:공고|포지션|일자리|기업|회사|상위)(?:를|을)?\s*(\d{1,2})\s*(?:건|개(?!월)|곳)", message)
     if count and 1 <= int(count[1]) <= 20:
         args["top_k"] = int(count[1])
 
-    # '신입 공고'처럼 한 전형을 명시했는데 모델이 필터를 빠뜨린 경우만 보완한다.
-    track = re.search(r"(신입|경력)(?:직)?\s*(?:채용\s*)?공고", message)
-    if (track and len(set(re.findall("신입|경력", message))) == 1
-            and not re.search("무관|제외|빼고|말고|해제|풀어|아닌", message)
-            and "career" not in args.get("clear", [])):
-        filters = args.setdefault("filters", {})
-        if "experience_years" not in filters:
-            filters.setdefault("career", track[1])
-
+    _check_scope(args, message)
     changes = args.get("profile_update", {})
     if not changes.get("projects"):
         # 완료한 작업을 기술명 하나로만 축약한 경우, 자기소개 문장만 보존한다.
