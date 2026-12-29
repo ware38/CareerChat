@@ -3,7 +3,7 @@ import re
 
 from rag.occupations import SPECIALTIES, business_role
 from rag.profile import CERTIFICATE
-from rag.regions import AREA
+from rag.regions import AREA, region_text
 
 
 ORDINALS = {"첫":1,"한":1,"두":2,"세":3,"네":4,"다섯":5,"여섯":6,"일곱":7}
@@ -22,6 +22,7 @@ def explicit(text):
         r"(\d+)\s*번(?:째)?|(첫|한|두|세|네|다섯|여섯|일곱)\s*번째", text)]
     if ids:
         data["numbers"] = list(dict.fromkeys(ids))
+    text = region_text(text)
     for area in AREA.findall(text):
         soft = re.search(rf"{area}(?:에서|을|를|이|가|쪽)?\s*(?:최우선|우선|선호)|(?:가능하면|가급적|우선)\s*{area}", text)
         only = re.search(rf"{area}(?:에서)?만", text)

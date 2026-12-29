@@ -8,7 +8,7 @@ from agent.analysis import analyze_skills, get_job_detail, make_reply
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
 from agent.tools import FUNCTION_TOOLS, TOOLS
-from rag.regions import AREA, GROUPS, simple_search
+from rag.regions import AREA, GROUPS, region_text, simple_search
 
 
 INSTRUCTIONS = """한국어 취업 상담사다. 사용자 요청을 처리할 도구 하나를 호출한다.
@@ -174,12 +174,12 @@ def _chat(client, message, profile, job_id, personal_request, study):
         profile.pop("_learning", None)
 
     if name in ("search_jobs", "get_skill_stats"):
-        areas = AREA.findall(message)
+        areas = AREA.findall(region_text(message))
         if (any(a in GROUPS for a in areas)
                 and not re.search("제외|말고|빼고|우선|선호|가능하면|가급적|아닌|상관없", message)):
             args.setdefault("filters", {})["location"] = ", ".join(dict.fromkeys(areas))
             if name == "search_jobs":
-                args["query"] = AREA.sub("", args["query"]).strip()
+                args["query"] = AREA.sub("", region_text(args["query"])).strip()
     reply = _execute(name, args, profile, job_id)
     # 판정과 통계는 Python이 계산한 답을 그대로 보여 준다.
     if name not in ("search_jobs", "get_job_detail") or not reply["sources"]:

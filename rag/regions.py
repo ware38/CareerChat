@@ -4,6 +4,7 @@ import re
 GROUPS = {}
 for names, provinces in [
     ("수도권", "서울 경기 인천"),
+    ("서울경기권 서울경기 경기서울권 경기서울", "서울 경기"),
     ("영남 영남권 경상 경상도 경상권 경상도권", "부산 대구 울산 경북 경남"),
     ("호남 호남권 전라 전라도 전라권 전라도권", "광주 전북 전남"),
     ("충청 충청도 충청권 충청도권", "대전 세종 충북 충남"),
@@ -28,6 +29,18 @@ AREAS = sorted(set(GROUPS) | set(ALIASES) | set(ALIASES.values()) | {"전국"}, 
 AREA = re.compile(r"(?<![가-힣])(" + "|".join(AREAS) + r")(?=$|[^가-힣]|에서|근무|공고|채용|신입|경력|지역|쪽|으로|로|만|은|는|에|과|와|이나|또는|내|도\b)")
 
 
+# 시·도 이름을 나열한 경우에만 합친다. 경기 광주시 같은 상세 주소는 유지한다.
+SEOUL_GYEONGGI = re.compile(
+    r"(?<![가-힣])(?:서울(?:특별시|시)?\s*(?:[,·/&+]|과|와|및|또는)?\s*경기(?:도)?"
+    r"|경기(?:도)?\s*(?:[,·/&+]|과|와|및|또는)?\s*서울(?:특별시|시)?)(?:\s*권)?"
+    r"(?=$|[^가-힣]|에서|근무|공고|채용|신입|경력|지역|쪽|으로|로|만|은|는|에)"
+)
+
+
+def region_text(text):
+    return SEOUL_GYEONGGI.sub("서울경기권", text)
+
+
 def normalized(value):
     value = value.strip()
     for name, short in ALIASES.items():
@@ -43,7 +56,7 @@ def matches(location, region):
         city = normalized(place)
         if city.startswith("나주"):
             city = "전남 " + city
-        for term in re.split(r"[,·/;|]", region):
+        for term in re.split(r"[,·/;|]", region_text(region)):
             term = normalized(term)
             if term and city.startswith(tuple(GROUPS.get(term, [term]))):
                 return True
@@ -52,6 +65,7 @@ def matches(location, region):
 
 def simple_search(text):
     """지역·전형·고용형태만 명시한 검색. 직무나 추가 조건이 있으면 Tool Calling에 맡긴다."""
+    text = region_text(text)
     found = AREA.findall(text)
     if not found or not re.search("공고|채용|찾아|검색|추천|보여", text):
         return None

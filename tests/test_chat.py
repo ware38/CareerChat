@@ -74,6 +74,22 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(args["filters"], {"location": "영남권", "role": "백엔드"})
         self.assertEqual(args["query"], "Java")
 
+    def test_seoul_gyeonggi_search(self):
+        from rag.regions import matches, simple_search
+
+        for location in ("서울경기권", "서울경기", "서울 경기권", "서울·경기", "서울과 경기", "서울/경기도"):
+            self.assertTrue(matches("서울 금천구", location))
+            self.assertTrue(matches("경기 성남시 분당구", location))
+            self.assertFalse(matches("인천 연수구", location))
+            self.assertEqual(simple_search(location + " 신입 공고 찾아줘")["location"], "서울경기권")
+        self.tool("search_jobs", query="백엔드", filters={"location": "서울경기", "career": "신입"})
+        self.answer("공고 목록")
+        reply = chat("서울경기권 백엔드 신입 공고 찾아줘", {})
+        self.assertEqual(reply["status"], "ok")
+        args = self.jobs.search_jobs.call_args.kwargs
+        self.assertEqual(args["filters"], {"location": "서울경기권", "career": "신입"})
+        self.assertEqual(args["query"], "백엔드")
+
     def test_region_aliases(self):
         from rag.regions import matches
 
