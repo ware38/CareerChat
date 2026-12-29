@@ -3,11 +3,12 @@ import json
 import logging
 import re
 
-from agent.analysis import analyze_skills, get_job_detail, make_reply
 from agent import learning
+from agent.analysis import analyze_skills, get_job_detail, make_reply
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
 from agent.tools import FUNCTION_TOOLS, TOOLS
+from rag.regions import AREA, GROUPS, simple_search
 
 
 INSTRUCTIONS = """한국어 취업 상담사다. 사용자 요청을 처리할 도구 하나를 호출한다.
@@ -23,6 +24,7 @@ search_jobs의 profile_update에 새 사실을 함께 담는다. 일회성 검�
 공고를 찾거나 추천해 달라면 search_jobs를 호출한다. 직무와 기술이 동시에 나오면
 직무명은 filters.role에 질문 그대로, 기술·업무는 query에 각각 빠짐없이 넣는다.
 직무에 접미사를 붙이지 않는다. 예: '서비스 기획'은 '서비스 기획자'로 바꾸지 않는다.
+수도권, 충청권, 영남, 호남 같은 권역은 filters.location에 원문 그대로 넣는다. 지역은 query나 role에 넣지 않는다.
 전체 공고, 지역만, 전형만을 요청해도 직무를 되묻지 말고 바로 search_jobs를 호출한다.
 예: '경력직 모집 공고 보여줘' → search_jobs({"filters":{"career":"경력"}})
 조건을 임의로 추가하지 않는다. SQL만 말하면 query='SQL'이다. 기술로부터 직무나 업종을 추측하지 않는다.
@@ -171,6 +173,13 @@ def _chat(client, message, profile, job_id, personal_request, study):
         profile.pop("_asking_interest", None)
         profile.pop("_learning", None)
 
+    if name in ("search_jobs", "get_skill_stats"):
+        areas = AREA.findall(message)
+        if (any(a in GROUPS for a in areas)
+                and not re.search("제외|말고|빼고|우선|선호|가능하면|가급적|아닌|상관없", message)):
+            args.setdefault("filters", {})["location"] = ", ".join(dict.fromkeys(areas))
+            if name == "search_jobs":
+                args["query"] = AREA.sub("", args["query"]).strip()
     reply = _execute(name, args, profile, job_id)
     # 판정과 통계는 Python이 계산한 답을 그대로 보여 준다.
     if name not in ("search_jobs", "get_job_detail") or not reply["sources"]:
@@ -187,7 +196,7 @@ def _chat(client, message, profile, job_id, personal_request, study):
         input=[*inputs, *response.output, output], store=False,
     )
     if answer.status != "completed" or not answer.output_text.strip():
-        return make_reply("error", "공고 설명을 생성하지 못했습니다. 다시 시도해 주세요.")
+        return make_reply("error", "공고는 조회했지만 설명 생성에 실패했어요. 다시 시도해 주세요.")
     reply["answer"] = answer.output_text.strip()
     if personal:
         reply["answer"] += "\n\n" + describe_search(args)
@@ -202,6 +211,18 @@ def chat(message: str, profile: dict, posting_job_id: int | None = None) -> dict
 
     try:
         message = message.strip()
+        filters = simple_search(message)
+        if filters:
+            profile.pop("_learning", None)
+            profile.pop("_asking_interest", None)
+            args = {"filters": {**(profile.get("required_filters") or {}), **filters},
+                    "query": "", "top_k": 5}
+            # 이 경로는 업무 검색어가 없으므로 프로필 벡터 없이 정형 조건만 조회한다.
+            scope = {k: profile.get(k) for k in ("career", "experience_years")}
+            reply = _execute("search_jobs", args, scope, posting_job_id)
+            if reply["sources"]:
+                reply["answer"] = " · ".join(args["filters"].values()) + " 조건으로 " + reply["answer"]
+            return reply
         followup = learning.continue_learning(message, profile, posting_job_id)
         if followup is not None:
             return followup
@@ -221,4 +242,9 @@ def chat(message: str, profile: dict, posting_job_id: int | None = None) -> dict
     except Exception as exc:
         # DB 주소나 API 키가 포함될 수 있는 오류 원문은 노출하지 않는다.
         logging.warning("채팅 처리 실패 (%s)", type(exc).__name__)
+        module = type(exc).__module__.split(".")[0]
+        if module == "psycopg":
+            return make_reply("error", "공고 DB 조회에 실패했어요. DB 연결과 접근 권한을 확인해 주세요.")
+        if module == "openai":
+            return make_reply("error", "AI 서비스에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.")
         return make_reply("error", "답변을 만드는 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.")

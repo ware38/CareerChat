@@ -3,10 +3,11 @@ import re
 
 from rag.occupations import SPECIALTIES, business_role
 from rag.profile import CERTIFICATE
+from rag.regions import AREA
 
 
 ORDINALS = {"첫":1,"한":1,"두":2,"세":3,"네":4,"다섯":5,"여섯":6,"일곱":7}
-AREAS = "서울 부산 광주 대구 전남 울산 경기 인천 세종 대전 충남 충북 경북 경남 강원 제주 전북 전국".split()
+
 DATA_ROLES = {
     "DBA": r"(?<![a-z])DBA(?![a-z])|데이터베이스\s*관리자|database\s*administrator",
     "데이터 엔지니어": r"데이터\s*엔지니어|data[\s-]*engineer",
@@ -21,12 +22,11 @@ def explicit(text):
         r"(\d+)\s*번(?:째)?|(첫|한|두|세|네|다섯|여섯|일곱)\s*번째", text)]
     if ids:
         data["numbers"] = list(dict.fromkeys(ids))
-    for area in AREAS:
-        if area in text:
-            soft = re.search(rf"{area}(?:에서|을|를|이|가|쪽)?\s*(?:최우선|우선|선호)|(?:가능하면|가급적|우선)\s*{area}", text)
-            only = re.search(rf"{area}(?:에서)?만", text)
-            data.update(region=area, prefer=bool(soft and not only and area != "전국"))
-            break
+    for area in AREA.findall(text):
+        soft = re.search(rf"{area}(?:에서|을|를|이|가|쪽)?\s*(?:최우선|우선|선호)|(?:가능하면|가급적|우선)\s*{area}", text)
+        only = re.search(rf"{area}(?:에서)?만", text)
+        data.update(region=area, prefer=bool(soft and not only and area != "전국"))
+        break
     years = re.search(r"(?:경력\s*(\d+)\s*년|(\d+)\s*년\s*(?:차|경력))", text)
     if years:
         data.update(track="경력", years=int(years[1] or years[2]))

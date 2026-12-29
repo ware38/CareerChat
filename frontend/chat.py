@@ -13,8 +13,17 @@ from agent.roadmap import build_roadmap  # noqa: E402
 from frontend.dialog import Dialog  # noqa: E402
 from frontend.roadmap import show_certificates, show_checks  # noqa: E402
 
-EXAMPLES = ["서울에서 일할 신입 공고를 추천해줘", "두 번째 공고에서 내가 충족하는 조건은 뭐야?",
-            "그럼 뭘 먼저 준비해야 해? 자격증 일정도 알려줘"]
+EXAMPLES = [
+    "수도권 신입 공고 찾아줘",
+    "영남권 백엔드 개발자 공고 추천해줘",
+    "기업 규모별 요구 역량 통계 보여줘",
+    "데이터 분석가에게 필요한 기술은?",
+]
+
+
+def queue(message, action=None):
+    st.session_state.pending = (message, action)
+    st.rerun()
 
 
 def load_backend():
@@ -64,12 +73,18 @@ def show_jobs(rows, dialog, latest):
             st.markdown(f"**{i}. {row['company']} · {row['role']}**")
             details = [row["location"], row["career"], row["employment_type"]]
             st.caption(" · ".join(v or "미기재" for v in details))
+            if row.get("similarity") is not None:
+                st.caption(f"검색어와 가장 가까운 요건 · 유사도 {row['similarity']:.3f}")
             st.text(row["excerpt"])
-            if row["source_url"]:
-                st.link_button("공고 원문", row["source_url"])
-            if latest and st.button("이 공고 조건 확인", key=f"pick{len(dialog.turns)}-{i}"):
-                st.session_state.pending = f"{i}번째 공고에서 내가 충족하는 조건은 뭐야?"
-                st.rerun()
+            with st.container(horizontal=True):
+                if row["source_url"]:
+                    st.link_button("공고 원문", row["source_url"])
+                if latest and dialog.jobs == rows:
+                    key = f"{len(dialog.turns)}-{i}"
+                    if st.button("지원 조건 분석", key=f"pick{key}"):
+                        queue(f"{i}번째 공고에서 내가 충족하는 조건은 뭐야?", "analyze")
+                    if st.button("준비 로드맵", key=f"plan{key}"):
+                        queue(f"{i}번째 공고의 준비 로드맵을 알려줘", "roadmap")
 
 
 def show_turn(turn, dialog, latest):
@@ -86,6 +101,15 @@ def show_turn(turn, dialog, latest):
                 show_certificates(plan["certificates"])
         elif reply["checks"]:
             show_checks(reply["checks"])
+            if latest and dialog.job_id and st.button("이 공고의 준비 로드맵 보기"):
+                queue("이 공고의 준비 로드맵과 자격증 일정을 알려줘", "roadmap")
+        elif turn.get("references"):
+            for row in turn["references"]:
+                with st.container(border=True):
+                    st.markdown(f"**{row['title']} · {row['header']}**")
+                    st.text(row["evidence"])
+                    if row["url"]:
+                        st.link_button("원문 확인", row["url"])
         else:
             show_jobs(reply["sources"], dialog, latest)
         if reply["stats"]:
@@ -112,18 +136,24 @@ def main():
         st.warning("가상 예제로 실행 중이에요. A·B의 기능이 합쳐지면 실제 공고로 바뀌어요.")
 
     if not dialog.turns:
-        st.write("경험이나 희망 조건을 말해 주세요. 이렇게 이어서 물어볼 수 있어요.")
+        st.subheader("어떤 일을 찾고 있나요?")
+        st.write("희망 지역이나 직무를 알려 주세요. 추천 공고에서 지원 조건을 비교하고 준비 계획까지 이어갈 수 있어요.")
         for text in EXAMPLES:
-            st.markdown(f"- {text}")
+            if st.button(text, width="stretch"):
+                queue(text)
     for i, turn in enumerate(dialog.turns, 1):
         show_turn(turn, dialog, i == len(dialog.turns))
 
-    message = st.chat_input("질문을 입력해 주세요", max_chars=1600) or st.session_state.pop("pending", None)
+    pending = st.session_state.pop("pending", None)
+    message = st.chat_input("희망 조건을 입력하거나 추천 공고에 대해 질문하세요", max_chars=1600)
+    action = None
+    if pending:
+        message, action = pending
     if message:
         with st.spinner("답변을 준비하고 있어요."):
             fields = ("major", "career", "experience_years", "skills", "certificates", "projects")
             before = deepcopy({k: dialog.profile.get(k) for k in fields})
-            dialog.ask(message)
+            dialog.ask(message, action=action)
             if any(dialog.profile.get(k) != v for k, v in before.items()):
                 st.session_state.form_version += 1
         st.rerun()

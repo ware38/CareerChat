@@ -10,7 +10,7 @@ class Arguments(BaseModel):
 
 class Filters(Arguments):
     role: str | None = Field(default=None, description="사용자가 쓴 직무명을 그대로 복사. 직무명 뒤에 '가', '직', '개발자' 등을 덧붙이지 않는다")
-    location: str | None = None
+    location: str | None = Field(default=None, description="근무 지역 원문. 수도권, 영남, 경상, 전라, 호남, 충청권 등은 그대로 유지하고 여러 곳은 쉼표로 연결한다.")
     career: Literal["신입", "경력"] | None = None
     employment_type: str | None = None
     company_size: str | None = Field(default=None, description="기업 규모·유형. 공공기관, 공기업도 이 필드에 넣는다")

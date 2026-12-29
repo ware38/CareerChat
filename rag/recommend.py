@@ -1,5 +1,6 @@
 """공통 검색 조건, 임베딩 검색어, 포지션별 유사도 순위."""
 import json
+from rag.regions import matches
 from database.connection import DEMO_DB
 from rag.occupations import role_match
 from rag.chat.intent import role_key
@@ -50,7 +51,7 @@ def eligible(row, filters):
     if employment != "전체" and row["employment_type"] != employment:
         return False
     region = filters.get("region", "전국")
-    if not filters.get("prefer") and region != "전국" and not (row["location"] or "").startswith(region):
+    if not filters.get("prefer") and not matches(row["location"], region):
         return False
     if track == "경력" and filters.get("years") is not None:
         years = filters["years"]

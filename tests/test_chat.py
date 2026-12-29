@@ -56,6 +56,34 @@ class ChatTest(unittest.TestCase):
     def answer(self, text):
         self.outputs.append(SimpleNamespace(status="completed", output=[], output_text=text))
 
+    def test_regional_search_without_model(self):
+        reply = chat("수도권 신입 공고 찾아줘", {"skills": ["Python"]})
+        self.assertEqual(reply["status"], "ok")
+        self.factory.assert_not_called()
+        args = self.jobs.search_jobs.call_args.kwargs
+        self.assertEqual(args["filters"], {"location": "수도권", "career": "신입"})
+        self.assertEqual(args["query"], "")
+        self.assertNotIn("skills", args["profile"])
+
+    def test_region_and_role(self):
+        self.tool("search_jobs", query="영남권 Java", filters={"role": "백엔드", "location": "부산"})
+        self.answer("백엔드 공고입니다.")
+        reply = chat("영남권 Java 백엔드 공고 추천해줘", {})
+        self.assertEqual(reply["status"], "ok")
+        args = self.jobs.search_jobs.call_args.kwargs
+        self.assertEqual(args["filters"], {"location": "영남권", "role": "백엔드"})
+        self.assertEqual(args["query"], "Java")
+
+    def test_region_aliases(self):
+        from rag.regions import matches
+
+        for name, location in [("수도권", "인천광역시"), ("영남", "경상남도 창원시"),
+                               ("경상", "울산"), ("전라", "광주 북구"), ("호남", "전북 전주시"),
+                               ("충청권", "세종특별자치시"), ("충청권", "충남 천안시")]:
+            self.assertTrue(matches(location, name))
+        self.assertFalse(matches("경기 광주시", "호남"))
+        self.assertFalse(matches("경상북도 경주시", "수도권"))
+
     def test_search_then_analysis(self):
         profile = {"skills": ["SQL"], "projects": ["비공개 프로젝트"]}
         self.tool("search_jobs", query="SQL", filters={"career": "신입"}, top_k=2)
