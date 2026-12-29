@@ -71,10 +71,10 @@ class Dialog:
             self.job_id = self.jobs[number - 1]["posting_job_id"]
         # 직전 질문에 대한 짧은 전형 답만 처리한다. 다른 요청은 평소처럼 챗봇에 넘긴다.
         if not action and self.turns and self.turns[-1].get("awaiting_career"):
-            track = re.fullmatch(r"(신입|경력)(?:직)?(?:전형)?(?:으로요?|이야|입니다|이요|이에요|요)?[.!]?",
-                                 "".join(message.split()))
+            from agent.learning import career_reply
+            track = career_reply(message)
             if track:
-                self.profile["career"] = track[1]
+                self.profile["career"] = track
                 action = self.turns[-1]["awaiting_career"]
         if not action:
             reply = self.chat(message, self.profile, self.job_id)
@@ -84,10 +84,17 @@ class Dialog:
                     turn["references"] = reply.pop("references")
                     return reply
                 self._remember(reply)
+                # 입문 상담에서 이미 만든 계획과 일정을 그대로 표시한다.
+                if "plan" in reply:
+                    turn["plan"] = reply.pop("plan")
+                    turn["analysis"] = reply
                 return reply
 
         if self.job_id is None:
             return notice("먼저 추천 목록에서 공고를 골라 주세요.")
+        if "_learning" in self.profile:
+            from agent.learning import end_questions
+            end_questions(self.profile, self.job_id)
         profile = self.profile
         if self.search_career:
             profile = dict(profile, career=self.search_career)
@@ -115,7 +122,9 @@ class Dialog:
             self.search_career = reply.get("search_career")
             return
         ids = [s["posting_job_id"] for s in reply["sources"]]
-        if len(ids) == 1 and reply["checks"]:
+        # 직무명으로 선택한 뒤 전형을 되물어도 원래 목록의 번호를 유지한다.
+        learning_job = self.profile.get("_learning", {}).get("job_id")
+        if len(ids) == 1 and (reply["checks"] or ids[0] == learning_job):
             self.job_id = ids[0]
         elif ids and ids != [self.job_id]:
             self.jobs, self.job_id = list(reply["sources"]), None

@@ -230,7 +230,7 @@ class ChatTest(unittest.TestCase):
         reply = chat("신입 SQL 공고 2개 찾아줘", profile)
         self.assertEqual(reply["status"], "ok")
         self.jobs.search_jobs.assert_called_once_with(
-            query="SQL", filters={"career": "신입"}, top_k=2, profile=profile)
+            query="SQL", filters={"career": "신입"}, top_k=2, profile={})
         self.assertEqual(reply["answer"], "SQL 활용이 필수인 공고입니다.")
         self.assertEqual(len(self.requests), 2)
         self.assertNotIn("비공개 프로젝트", str(self.requests))
@@ -262,7 +262,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(profile, {"skills": ["SQL"], "preferences": {"role": ["데이터 분석"]}})
         self.jobs.search_jobs.assert_called_once_with(
-            query="데이터 분석 SQL", filters={}, top_k=20, include_reserve=True, profile=profile)
+            query="데이터 분석 SQL", filters={}, top_k=20, include_reserve=True, profile={})
         self.assertIn("데이터 분석 SQL", result["answer"])
 
     def test_separate_profile_and_recommendation(self):
@@ -279,7 +279,7 @@ class ChatTest(unittest.TestCase):
         reply = chat("나한테 맞는 공고 찾아줘", profile)
         self.jobs.search_jobs.assert_called_once_with(
             query="정규직 SQL Python SQLD", top_k=20, include_reserve=True, filters={"location": "서울", "career": "신입"},
-            profile=profile)
+            profile={"career": "신입"})
         self.assertIn("필수 조건", reply["answer"])
         self.assertNotIn("비공개 프로젝트", str(self.requests))
         self.assertNotIn("비공개 프로젝트", reply["answer"])
@@ -300,7 +300,7 @@ class ChatTest(unittest.TestCase):
         self.answer("부산 채용공고입니다.")
         chat("부산에서만 일할 수 있고 인턴이면 좋겠어. Java 할 줄 알아. 맞춤 추천해 줘", profile)
         self.jobs.search_jobs.assert_called_once_with(
-            query="Java 인턴", top_k=20, include_reserve=True, filters={"location": "부산"}, profile=profile)
+            query="Java 인턴", top_k=20, include_reserve=True, filters={"location": "부산"}, profile={})
         self.assertEqual(profile["skills"], ["java"])
 
     def test_portfolio_alone_ranks_jobs_and_keeps_selection_and_v3_sources(self):
@@ -491,7 +491,7 @@ class ChatTest(unittest.TestCase):
         reply = chat("나한테 맞는 공고 찾아줘", profile)
         self.assertEqual(reply["status"], "no_data")
         self.jobs.search_jobs.assert_called_once_with(
-            query="부산 SQL Python", filters={}, top_k=20, include_reserve=True, profile=profile)
+            query="부산 SQL Python", filters={}, top_k=20, include_reserve=True, profile={})
 
     def test_statistics_ignore_personal_filters(self):
         profile = {"career": "신입", "required_filters": {"location": "서울"}, "skills": ["SQL"]}
@@ -581,8 +581,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(options["status"], "ok")
         self.assertIn("직무", options["answer"])
         self.jobs.search_jobs.assert_called_once_with(
-            query="", filters={"location": "부산"}, top_k=20,
-            profile={"required_filters": {"location": "부산"}})
+            query="", filters={"location": "부산"}, top_k=20, profile={})
         self.assertEqual(profile.get("skills", []), [])
 
     def test_no_skills_or_direction_and_no_search_results(self):

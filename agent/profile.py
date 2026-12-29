@@ -2,6 +2,7 @@
 import re
 
 from agent.tools import LookupFilters
+from rag.recommend import embedding_query
 
 
 def _is_required(message, value):
@@ -48,6 +49,11 @@ def remember(profile, changes, message):
         profile["preferences"] = preferred
 
 
+def search_profile(profile):
+    """검색어에 반영된 기술·자격증과 프로젝트 원문은 조회 함수에 다시 전달하지 않는다."""
+    return {key: profile[key] for key in ("career", "experience_years") if profile.get(key) is not None}
+
+
 def personalized_search(args, profile, changes=None):
     """기존 v3 검색 함수에 넘길 필터와 임베딩 검색어를 만든다."""
     filters = dict(profile.get("required_filters") or {})
@@ -67,7 +73,7 @@ def personalized_search(args, profile, changes=None):
     if args.get("certificates") or args.get("skills") or args.get("requirement_type"):
         # 공고에 명시된 요건 검색에는 프로필을 임베딩 검색어로 추가하지 않는다.
         return dict(args, filters=filters)
-    terms = [args.get("query", "")]
+    terms = []
     for key, choices in preferences.items():
         if key not in filters and isinstance(choices, list):
             terms.extend(choices)
@@ -76,15 +82,8 @@ def personalized_search(args, profile, changes=None):
     if profile.get("major"):
         terms.append(profile["major"])
 
-    # 사용자가 붙여 넣은 프로젝트 원문이나 프로필 전체를 임베딩에 보내지 않는다.
-    words = []
-    seen = {w.casefold() for w in filters.get("role", "").split()}
-    for term in terms:
-        for word in term.split():
-            if word.casefold() not in seen:
-                seen.add(word.casefold())
-                words.append(word)
-    return dict(args, query=" ".join(words), filters=filters)
+    # 직무는 filters에 두고, 화면과 실제 임베딩 요청에서 같은 방식으로 합친다.
+    return dict(args, query=embedding_query(None, args.get("query"), terms), filters=filters)
 
 
 def describe_search(args):
@@ -94,7 +93,7 @@ def describe_search(args):
     required.extend(args.get("skills", []))
     if args.get("requirement_type"):
         required.append("우대" if args["requirement_type"] == "preferred" else "필수")
-    terms = " ".join(filter(None, [filters.get("role"), args.get("query")]))
+    terms = embedding_query(filters.get("role"), args.get("query"))
     lines = []
     if required:
         lines.append("필수 조건: " + ", ".join(required))

@@ -1,5 +1,4 @@
 """공통 검색 조건, 임베딩 검색어, 포지션별 유사도 순위."""
-import re
 from rag.regions import matches
 from rag.occupations import role_match, role_category
 from rag.chat.intent import role_key
@@ -64,15 +63,19 @@ def similarity_order(rows):
 
 
 def embedding_query(role, topic, skills=()):
-    """희망 직무와 업무, 기술을 하나의 검색 문장으로 만든다."""
-    role = (role or "").strip()
-    topic = (topic or "").strip()
-    terms = [role] if role and role != "전체" else []
-    for term in (topic, *skills):
-        term = term.strip()
-        if term and term.casefold() not in {t.casefold() for t in terms}:
-            terms.append(term)
-    return " ".join(terms)
+    """같은 문구는 한 번만 넣고 SQL·SQLD와 Spring Boot·Spring Security는 구분한다."""
+    def contains(text, phrase):
+        return f" {phrase.casefold()} " in f" {text.casefold()} "
+
+    role = " ".join((role or "").split())
+    text = " ".join((topic or "").split())
+    if role and role != "전체" and not contains(text, role):
+        text = role if contains(role, text) else f"{role} {text}".strip()
+    for value in skills:
+        phrase = " ".join(value.split())
+        if phrase and not contains(text, phrase):
+            text = f"{text} {phrase}".strip()
+    return text
 
 
 def database_role(text):

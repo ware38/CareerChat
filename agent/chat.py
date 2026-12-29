@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import MODEL, get_client
-from agent.profile import describe_search, personalized_search, remember
+from agent.profile import describe_search, personalized_search, remember, search_profile
 from agent.search_context import check_search_request, merge_search, previous_search, search_snapshot
 from agent.tools import FUNCTION_TOOLS, TOOLS, tool_args
 
@@ -66,6 +66,7 @@ refine과 within_results에서는 기존 맞춤 추천을 유지하도록 use_pr
 예: '경력직 모집 공고 보여줘' → search_jobs({"filters":{"career":"경력"}})
 조건을 임의로 추가하지 않는다. SQL만 말하면 query='SQL'이다. 기술로부터 직무나 업종을 추측하지 않는다.
 표를 요청하지 않은 기술·자격증 하나의 언급 건수나 비율은 get_skill_stats로 집계한다. 통계의 role은 직무군 조건이다.
+통계에서 '보안 직무'는 정보보안, 건물 보안·경비는 시설보안이다. '보안 언급'은 직무 필터 없이 skill='보안'으로 조회한다.
 공고 자체의 내용은 get_job_detail, 선택한 공고와 사용자 역량의 비교는 analyze_skills,
 추천 후 '내가 더 확인할 조건', '부족한 부분'처럼 프로필과 대조해야 하는 질문도 analyze_skills를 사용한다.
 준비 순서나 시험 일정은 build_roadmap이다. 직무 번호와 프로필은 서버가 자동으로 넣는다.
@@ -202,10 +203,7 @@ def _execute(name, args, profile, job_id):
     if name == "search_jobs":
         from rag.jobs import search_jobs
 
-        scope = learning.public_profile(profile)
-        if not args.get("query") and not args.get("filters", {}).get("role"):
-            scope = {k: scope[k] for k in ("career", "experience_years") if k in scope}
-        hits = search_jobs(**args, profile=scope)
+        hits = search_jobs(**args, profile=search_profile(profile))
         if not hits:
             if args.get("within_ids"):
                 count = len(args["within_ids"])
@@ -408,6 +406,9 @@ def chat(message: str, profile: dict, posting_job_id: int | None = None, *, dele
         message = message.strip()
         followup = learning.continue_learning(message, profile, posting_job_id)
         if followup is not None:
+            if not delegate_actions:
+                # v3 기본 응답의 필드를 유지한다. 통합 화면에서는 일정도 함께 렌더링한다.
+                followup.pop("plan", None)
             return followup
         compact = "".join(message.split())
         wish = bool(JOB_WISH.fullmatch(compact))
