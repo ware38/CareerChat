@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent.chat import _statistics, _summary, chat
-from rag import jobs
+from rag import jobs, occupations, statistics
 
 
 def req(text, *tags, kind="required"):
@@ -26,7 +26,7 @@ class StatisticsTests(unittest.TestCase):
                      req("관련 자격 보유", "정보처리기사"), req("MySQL, SQLD, PostgreSQL")),
             position(3, "백엔드 개발자", None,
                      req("정보처리 기사, sql", kind="preferred"), req("보안 관련 경험")),
-            position(4, "보안 담당자", "대기업", req("리눅스"), req("엑셀 활용")),
+            position(4, "정보보안 담당자", "대기업", req("리눅스"), req("엑셀 활용")),
         ]
         mock = patch.object(jobs, "candidates", return_value=self.rows)
         self.candidates = mock.start()
@@ -71,7 +71,47 @@ class StatisticsTests(unittest.TestCase):
         answer = _summary(dict(group_by="role", skill="SQL"))["answer"]
         self.assertIn("| DBA | 2 | SQL 1개(50.0%) |", answer)
         self.assertIn("| 백엔드 | 1 | SQL 1개(100.0%) |", answer)
-        self.assertIn("| 보안 | 1 | SQL 0개(0.0%) |", answer)
+        self.assertIn("| 정보보안 | 1 | SQL 0개(0.0%) |", answer)
+
+    def test_role_labels_round_trip_through_table_and_filter(self):
+        labels = occupations.ROLE_LABELS
+        self.assertTrue(occupations.ROLE_PATTERNS.keys() <= labels.keys())
+        rows = [{"role": label} for label in labels.values()]
+        for row in rows:
+            with self.subTest(label=row["role"]):
+                self.assertEqual(statistics.group(row["role"]), row["role"])
+                self.assertEqual(statistics.for_role(rows, row["role"]), [row])
+
+    def test_security_roles_and_ambiguous_titles(self):
+        self.rows.extend([
+            position(5, "경비 보안", None, req("SQL")),
+            position(6, "건물보안원", None, req("출입 관리")),
+            position(7, "정보보안 솔루션 영업", None, req("SQL")),
+            position(8, "보안 담당자", None, req("문서 작성")),
+            position(9, "네트워크 보안 엔지니어", None, req("SQL")),
+        ])
+        for role in ("보안", "정보보안", "정보 보안"):
+            self.check_total("SQL", 1, total=2, filters={"role": role})
+        self.check_total("SQL", 1, total=2, filters={"role": "시설보안"})
+        self.check_total("SQL", 1, total=1, filters={"role": "영업"})
+        self.check_total("SQL", 0, total=1, filters={"role": "기타"})
+        # 구체적인 직무명은 제목 안에서 찾는다. 정보보안 담당자와 보안 담당자가 모두 해당한다.
+        self.check_total("SQL", 0, total=2, filters={"role": "보안 담당자"})
+        table = _summary(dict(group_by="role", skill="SQL"))["answer"]
+        for role in ("정보보안", "시설보안"):
+            self.assertIn(f"| {role} | 2 | SQL 1개(50.0%) |", table)
+
+    def test_backend_includes_server_development_without_broadening_specific_titles(self):
+        self.rows.extend([
+            position(5, "서버개발자", None, req("SQL")),
+            position(6, "서버 개발자 경력", None, req("Python")),
+            position(7, "서버 인프라 운영", None, req("SQL")),
+        ])
+        self.check_total("SQL", 2, total=3, filters={"role": "백엔드"})
+        self.check_total("SQL", 0, total=1, filters={"role": "서버 개발자 경력"})
+        self.check_total("SQL", 3, total=5, filters={"role": "백엔드 / DB 엔지니어 / DBA"})
+        table = _summary(dict(group_by="role", skill="SQL"))["answer"]
+        self.assertIn("| 백엔드 | 3 | SQL 2개(66.7%) |", table)
 
     def test_company_size_excludes_only_unknown_sizes(self):
         answer = _summary(dict(group_by="company_size", skill="정보처리기사"))["answer"]

@@ -5,7 +5,7 @@ from functools import lru_cache
 
 from database.connection import run
 from rag.profile import CERTIFICATE, TECH, skill_key
-from rag.occupations import BUSINESS, DB_ROLE, business_role
+from rag.occupations import DB_ROLE, LABEL_CODES, ROLE_LABELS, role_category
 
 
 def fill_sizes(db, rows):
@@ -32,33 +32,30 @@ def fill_sizes(db, rows):
             row["company_size"] = next(iter(values))
 
 
-ROLES = {
-    "백엔드": r"백엔드|back[- ]?end", "프론트엔드": r"프론트엔드|front[- ]?end",
-    "풀스택": r"풀스택|full[- ]?stack", "DBA": DB_ROLE.pattern,
-    "데이터 엔지니어": r"(?:데이터|data)\s*(?:엔지니어|engineer)",
-    "데이터 분석": r"데이터\s*분석|data analyst", "보안": r"보안|security",
-    "모바일": r"모바일|안드로이드|android|ios", "AI·ML": r"(?<![a-z])(?:AI|ML)(?![a-z])|인공지능|머신러닝",
-    "클라우드": r"클라우드|cloud", "웹 개발": r"(?:웹|web)\s*개발",
-    "시스템 엔지니어": r"시스템\s*엔지니어", "QA": r"QA|테스터",
-}
-
-
 def group(role):
-    return business_role(role) or next((name for name, pattern in ROLES.items() if re.search(pattern, role, re.I)), "기타")
+    return ROLE_LABELS[role_category(role)]
 
 
 def for_role(rows, role):
     """직무군 표와 같은 분류를 적용하고, 세부 직무명은 원래 제목에서 찾는다."""
     if not role or role == "전체":
         return rows
-    names = ["DBA" if DB_ROLE.fullmatch(name) else name for name in role.split(" / ")]
+    codes, titles = set(), []
+    for name in role.split(" / "):
+        key = "".join(name.casefold().split())
+        if DB_ROLE.fullmatch(name.strip()):
+            codes.add("database_admin")
+        elif key in ("보안", "정보보호"):
+            codes.add("security")
+        elif key in LABEL_CODES:
+            codes.add(LABEL_CODES[key])
+        elif key:
+            titles.append(name.strip().casefold())
 
-    def matches(title, name):
-        if name in BUSINESS or name in ROLES or name == "기타":
-            return group(title) == name
-        return name.casefold() in title.casefold()
+    def matches(title):
+        return (codes and role_category(title) in codes) or any(t in title.casefold() for t in titles)
 
-    return [row for row in rows if any(matches(row["role"], name) for name in names)]
+    return [row for row in rows if matches(row["role"] or "")]
 
 
 def keyword_key(term):
