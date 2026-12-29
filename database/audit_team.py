@@ -44,26 +44,38 @@ def snapshot(db, today, model):
         WHERE p.is_closed IS FALSE AND (p.application_start IS NULL OR p.application_start<=%s)
           AND (p.deadline IS NULL OR p.deadline>=%s)
         """, (model, today, today))
-    seen, valid, ids = defaultdict(set), set(), {}
+    seen, links, ids = defaultdict(set), defaultdict(set), {}
     for site, posting, position, jid, kind, track, evidence, cid, ok in rows:
         key = site, posting, position
         ids[key] = jid
-        seen[key].add((kind, track, evidence))
-        if ok:
-            valid.add((key, cid))
-    return dict(seen), valid, ids
+        requirement = kind, track, evidence
+        seen[key].add(requirement)
+        # 불일치한 연결도 남겨 유효한 연결 하나와 섞인 중복을 발견한다.
+        links[key, requirement].add(cid if ok else None)
+    return dict(seen), dict(links), ids
 
 
 def check(label, data, local):
-    seen, valid, ids = data
+    seen, links, ids = data
     missing = local.keys() - seen.keys()
-    changed = [k for k in local.keys() & seen.keys() if seen[k] != local[k]]
-    vectors = sum(k in local for k, _ in valid)
-    print(f"{label} | 접수 중 {len(ids)}개 | 검수본 누락 {len(missing)}개 | "
-          f"요건 불일치 {len(changed)}개 | 검수본 원문·모델 일치 벡터 {vectors}개")
-    if missing or changed:
-        print("확인할 공고 번호", ", ".join(sorted({k[1] for k in [*missing, *changed]})[:8]))
-    return not missing and not changed and vectors == sum(map(len, local.values()))
+    extra = seen.keys() - local.keys()
+    changed = {k for k in local.keys() & seen.keys() if seen[k] != local[k]}
+    invalid = set()
+    verified = 0
+    for key, requirements in local.items():
+        for requirement in requirements:
+            chunks = links.get((key, requirement), ())
+            if len(chunks) == 1 and None not in chunks:
+                verified += 1
+            else:
+                invalid.add(key)
+    print(f"{label} | 접수 중 {len(ids)}개 | 검수본 외 {len(extra)}개 | 검수본 누락 {len(missing)}개 | "
+          f"요건 불일치 {len(changed)}개 | 벡터 연결 오류 {len(invalid)}개 포지션 | "
+          f"검수본 원문·모델 일치 벡터 {verified}개")
+    problems = missing | changed | invalid
+    if problems:
+        print("확인할 공고 번호", ", ".join(sorted({k[1] for k in problems})[:8]))
+    return not problems
 
 
 def main():

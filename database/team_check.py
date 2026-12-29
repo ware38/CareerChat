@@ -6,6 +6,7 @@ import psycopg
 from dotenv import dotenv_values
 
 
+# 팀원에게 이 파일만 전달해도 실행되도록 기본 스키마 목록은 여기에 둔다.
 TABLES = "companies postings posting_jobs documents chunks job_chunks requirements skills requirement_skills".split()
 
 
@@ -20,12 +21,12 @@ def verify(db, role):
         FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r'
         AND relname::text = ANY(%s::text[])
     """, (TABLES,)).fetchall()
-    if len(rows) != 9 or any(row != (True, True, True, True, False) for row in rows):
+    if len(rows) != len(TABLES) or any(row != (True, True, True, True, False) for row in rows):
         raise SystemExit("테이블 또는 권한 설정을 A에게 확인해 주세요.")
     for table in TABLES:
         db.execute(psycopg.sql.SQL("SELECT * FROM {} LIMIT 0").format(psycopg.sql.Identifier("public", table)))
     count = db.execute("SELECT count(*) FROM public.posting_jobs").fetchone()[0]
-    print(f"{role} 연결 성공 | 테이블 9개 조회·추가·수정 가능 | 삭제 불가 | 조회된 포지션 {count}개")
+    print(f"{role} 연결 성공 | 테이블 {len(TABLES)}개 조회·추가·수정 가능 | 삭제 불가 | 조회된 포지션 {count}개")
 
 
 def main():

@@ -5,8 +5,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import psycopg
 
 from database.connection import ENV_PATH, database_url
-
-TABLES = "companies postings posting_jobs documents chunks job_chunks requirements skills requirement_skills".split()
+from database.team_check import TABLES
 
 
 def make_url(template, password):
@@ -31,7 +30,7 @@ def check(url):
           AND relname::text = ANY(%s::text[])
         """, (TABLES,)).fetchone()
         print(f"pgvector={version} tables={tables} RLS={secured} embedding={vector}")
-        if not version or tables != 9 or secured != 9 or (vector or "").split(".")[-1] != "vector(1536)":
+        if not version or tables != len(TABLES) or secured != len(TABLES) or (vector or "").split(".")[-1] != "vector(1536)":
             raise SystemExit("v3 테이블과 RLS, 임베딩 열을 확인하세요.")
         print("연결 성공 | 저장된 포지션", db.execute("SELECT count(*) FROM public.posting_jobs").fetchone()[0])
 
