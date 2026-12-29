@@ -64,7 +64,7 @@ def _rate(results, *, after_one_improvement=False):
 
 def _summarize(role, checks, fit, notes):
     if not checks:
-        return f"{role}에서 해당 전형에 적용할 요건을 찾지 못했습니다."
+        return f"{' '.join(role.split())}에서 해당 전형에 적용할 요건을 찾지 못했습니다."
 
     lines = [f"{role} 지원 요건을 비교했습니다."]
     lines.append(fit.summary())
@@ -110,7 +110,8 @@ def _summarize(role, checks, fit, notes):
         hints = [note for check, note in zip(checks, notes) if check["kind"] == kind and note]
         if hints:
             lines.append(f"{label} · 추가 확인: " + " / ".join(hints[:3]))
-    return "\n".join(lines)
+    # 화면은 요약의 한 줄을 한 항목으로 다룬다. 원문 줄바꿈만 접고 문단과 목록은 유지한다.
+    return "\n".join(" ".join(line.split()) for line in lines)
 
 
 def scoring_profile(profile):
@@ -176,7 +177,8 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=
             if proof:
                 result, hint = proof
 
-        notes.append(hint if result == "unknown" and hint != req["evidence"].strip() else "")
+        hint = " ".join(hint.split())
+        notes.append(hint if result == "unknown" and hint != " ".join(req["evidence"].split()) else "")
         checks.append({
             "kind": req["kind"],
             "name": label,

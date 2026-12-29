@@ -153,21 +153,59 @@ def _check_scope(args, message, *, job_search=False):
         args.setdefault("filters", {}).setdefault("career", track[1])
 
 
+def statistics_followup(message, previous):
+    """직전 표의 형식이나 필수·우대 구분만 바꿀 때 집계 대상과 분모를 유지한다."""
+    if not isinstance(previous, dict) or not previous:
+        return None
+    try:
+        # 브라우저에서 복원한 조건도 현재 도구의 규격으로 검증한다.
+        scope = Summary.model_validate({"group_by": "all", **previous}).model_dump(exclude_none=True)
+    except ValueError:
+        return None
+
+    compact = "".join(message.split()).casefold().rstrip(".!?~")
+    if re.fullmatch(r"(?:그럼|그걸|이걸|(?:방금|직전|이전)?(?:통계|결과)[을를]?)?"
+                    r"표로도?(?:다시)?(?:보여|정리해|만들어)?(?:줘|주세요)?요?", compact):
+        return scope
+
+    # 새 기술·지역·직무가 있거나 공고 목록을 요청하면 기존 도구 선택을 따른다.
+    if not scope.get("skill"):
+        return None
+    skill = re.escape("".join(scope["skill"].split()).casefold())
+    match = re.fullmatch(
+        rf"(?:그중(?:에서?)?(?:은|는)?|그럼)(?:{skill}[을를이가]?)?"
+        r"(우대|필수)(?:사항|요건|조건)?(?:하는|인|로요구하는|인경우)?(?:공고|포지션)?만?[은는]?"
+        r"(?:몇(?:개|건)(?:이?야|인가요|예요|이에요)?|(?:비율|건수|개수)[은는가]?(?:얼마야|알려줘)?)",
+        compact)
+    if not match:
+        return None
+    scope["requirement_type"] = "preferred" if match[1] == "우대" else "required"
+    if scope["group_by"] == "all":
+        # 단일 숫자를 물으면 표 전용 인자 없이 건수와 비율을 답한다.
+        return {key: scope[key] for key in ("skill", "filters", "requirement_type") if key in scope}
+    return scope
+
+
 def check_statistics_request(args, message, previous=None):
-    """형식만 바꾸면 직전 통계를 재사용하고, 새 통계는 명시된 모집 범위만 보완한다."""
-    compact = "".join(message.split())
-    table_only = re.fullmatch(r"(?:그럼|그걸|이걸)?표로도?(?:다시)?(?:보여|정리해|만들어)?(?:줘|주세요)?[요.!?~]*", compact)
-    if table_only and isinstance(previous, dict) and previous:
-        # 브라우저에서 복원한 값도 이번 도구의 규격으로 검증한다.
-        scope = {"group_by": "all", **previous}
-        try:
-            restored = Summary.model_validate(scope).model_dump(exclude_none=True)
-        except ValueError:
-            return
+    """후속 통계는 직전 조건을 복원하고, 새 통계는 명시된 모집 범위만 보완한다."""
+    restored = statistics_followup(message, previous)
+    if restored is not None:
         args.clear()
         args.update(restored)
+    elif not args:
         return
 
+    filters = args.get("filters", {})
+    role = "".join(filters.get("role", "").split()).casefold()
+    if role and role == "".join(args.get("skill", "").split()).casefold() and CERTIFICATE.fullmatch(role):
+        # 자격증을 직무명으로도 전달하면 실제 요건 집계 전에 표본이 사라진다.
+        filters.pop("role")
+        if not filters:
+            args.pop("filters")
+
+    if restored is not None:
+        return
+    compact = "".join(message.split())
     _check_scope(args, message)
     if re.search("무관|제외|빼고|말고|해제|풀어|아닌|대기업|중견기업|중소기업|사기업|민간", compact):
         return

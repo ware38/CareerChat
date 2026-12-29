@@ -265,7 +265,9 @@ def _model_context(message, profile, job_id, personal_request, study, previous, 
     if last_stats:
         inputs.insert(-1, {"role": "assistant", "content": "직전 통계 조건 " + json.dumps(last_stats, ensure_ascii=False)})
         selection += ("\n직전 통계를 '표로 보여줘'처럼 형식만 바꿔 달라면 skill, filters, requirement_type을 "
-                      "유지해 summarize_jobs를 호출한다. 별개의 새 질문에 이전 조건을 추가하지 않는다.")
+                      "유지해 summarize_jobs를 호출한다. '그중 우대만 몇 개야?'는 직전 통계의 "
+                      "requirement_type만 변경한다. 자격증을 직무 필터로 넣지 않는다. "
+                      "별개의 새 질문에 이전 조건을 추가하지 않는다.")
     return inputs, selection
 
 
@@ -336,19 +338,20 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
     inputs, guidance = _model_context(message, profile, job_id, personal_request, study, previous, len(ids))
     last_stats = profile.pop("_last_stats", None)
     call = select_tool(client, inputs, guidance, force_search=personal_request)
-    if isinstance(call, str):
-        return make_reply("ok", call)
-
-    name, args = call.name, call.args
-    if name in ("get_skill_stats", "summarize_jobs"):
-        check_statistics_request(args, message, last_stats)
-        # “표로 보여줘”는 직전 통계의 조건을 그대로 사용한다. 표본이 없어도 유지한다.
-        tool = "summarize_jobs" if "group_by" in args else name
-        reply = _execute(tool, args, profile, job_id)
+    # 명시적인 통계 후속 질문은 앞서 추천한 공고 목록으로 범위가 바뀌지 않게 한다.
+    is_stats = not isinstance(call, str) and call.name in ("get_skill_stats", "summarize_jobs")
+    stats = call.args if is_stats else {}
+    check_statistics_request(stats, message, last_stats)
+    if stats:
+        tool = "summarize_jobs" if "group_by" in stats else "get_skill_stats"
+        reply = _execute(tool, stats, profile, job_id)
         if reply["status"] in ("ok", "no_data"):
-            profile["_last_stats"] = args
+            profile["_last_stats"] = stats
         return reply
 
+    if isinstance(call, str):
+        return make_reply("ok", call)
+    name, args = call.name, call.args
     if name in ("save_profile", "search_jobs", "analyze_skills", "build_roadmap"):
         changes = args if name == "save_profile" else args.setdefault("profile_update", {})
         recover_profile(changes, message)

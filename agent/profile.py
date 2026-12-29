@@ -41,16 +41,46 @@ def requests_analysis(message):
 def _work_key(value):
     # 비교할 때만 쉼표를 공백으로 본다. 숫자 사이의 쉼표와 Node.js 등의 점은 유지한다.
     value = re.sub(r"(?<!\d)[,，]|[,，](?!\d)", " ", value)
-    return " ".join(value.casefold().split()).rstrip(".!")
+    key = " ".join(value.casefold().split()).rstrip(".!")
+    return re.sub(r"했(?:어요?|습니다|음)$", "했다", key)
+
+
+STACK_PREFIX = re.compile(
+    rf"(?:{TECH.pattern})(?:\s*(?:와|과|및|·)\s*(?:{TECH.pattern}))*\s*(?:으)?로\s+", re.I
+)
+
+
+def _short_work_key(work):
+    """수강 이력과 기술명만 빠진 직접 수행 요약을 찾는다. 임의의 뒷부분을 비교하지 않는다."""
+    if UNCERTAIN.search(work) or NOT_MY_WORK.search(work):
+        return None
+    *before, last = project_clauses(work)
+    if any(not re.fullmatch(rf"(?:{TECH.pattern})\s*(?:강의|수업)(?:를|을)?\s*수강", part, re.I)
+           for part in before):
+        return None
+    stack = STACK_PREFIX.match(last)
+    if stack:
+        summary = _work_key(last[stack.end():])
+        if not TECH.search(summary) and re.fullmatch(rf".+[을를] 직접 (?:{WORK.pattern})했다", summary):
+            return summary
+    return None
 
 
 def visible_projects(entries):
     """이전 대화에서는 저장본을 건드리지 않고 절 구분이 남은 문장을 한 번만 보여준다."""
     unique = {}
+    previous = None
     for entry in entries:
+        # 예전 저장 순서에서 바로 앞의 모델 요약이 명확할 때만 원문으로 대체한다.
+        if previous and previous.endswith("했다."):
+            summary = _short_work_key(entry)
+            if unique.get(summary) == previous:
+                del unique[summary]
         key = _work_key(entry)
-        if key not in unique or ("," in entry and "," not in unique[key]):
+        if (key not in unique or ("," in entry and "," not in unique[key])
+                or (unique[key].endswith("했다.") and not entry.endswith("."))):
             unique[key] = entry
+        previous = entry
     return list(unique.values())
 
 
@@ -72,6 +102,7 @@ def recover_profile(changes, message):
 
 def recover_work(changes, message):
     """도구가 기술명만 남겼을 때 본인이 마친 작업의 원문을 보완한다."""
+    originals, covered = [], set()
     for sentence in SENTENCE.split(message):
         part = sentence.strip()
         actions = list(COMPLETED.finditer(part))
@@ -86,11 +117,13 @@ def recover_work(changes, message):
         if UNCERTAIN.search(work) or NOT_MY_WORK.search(work):
             continue
         # 모델이 추출한 문장과 그 일부보다 사용자 원문을 우선해 수행·수강 절을 보존한다.
-        covered = {m[0].casefold() for m in TECH.finditer(work)}
-        covered.add(_work_key(work))
+        covered.update((_work_key(work), _short_work_key(work)))
+        covered.update(m[0].casefold() for m in TECH.finditer(work))
         covered.update(_work_key(part) for part in project_clauses(work))
+        originals.append(work)
+    if originals:
         projects = [p for p in changes.get("projects", []) if _work_key(p) not in covered]
-        changes["projects"] = [*projects, work]
+        changes["projects"] = [*projects, *originals]
 
 
 def has_fit_evidence(profile):

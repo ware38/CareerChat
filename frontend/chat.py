@@ -127,6 +127,23 @@ def show_jobs(rows, dialog, latest, related_ids=None):
                         queue(f"{i}번째 공고의 준비 로드맵을 알려줘", "roadmap")
 
 
+def _analysis_body(reply, notes):
+    """상담 문구는 그대로 두고, 분석 요약에서 아래 표와 겹치는 항목만 뺀다."""
+    role, separator, body = reply["answer"].partition(" 지원 요건을 비교했습니다.\n")
+    if not separator or role.split() != reply["sources"][0]["role"].split():
+        return None
+
+    # 이전 대화는 공고 원문의 개행이 요약에도 남아 있다. 줄을 거르기 전에 복원한다.
+    values = [c[field] for c in reply["checks"] for field in ("evidence", "name")]
+    for value in values + (notes or []):
+        if value and ("\n" in value or "\r" in value) and value.strip():
+            body = body.replace(value, " ".join(value.split()))
+    skip = ("필수 요건 중 ", "우대 요건 중 ")
+    if notes:
+        skip += ("필수 · 확인 필요:", "필수 · 미충족:", "필수 · 추가 확인:", "우대 · 추가 확인:")
+    return "\n".join(line for line in body.splitlines() if not line.startswith(skip))
+
+
 def show_turn(turn, dialog, latest):
     st.chat_message("user").text(turn["message"])
     reply, plan = turn["reply"], turn["plan"]
@@ -137,13 +154,11 @@ def show_turn(turn, dialog, latest):
             answer = answer.split(HEADER)[0]
         if reply["checks"] and not plan and reply["sources"]:
             job = reply["sources"][0]
-            # 요건별 집계는 아래 그룹 제목에 표시하되 상담 질문과 안내는 그대로 둔다.
-            if answer.startswith(f"{job['role']} 지원 요건을 비교했습니다.\n"):
-                st.markdown(f"**{job['company']} · {job['role']}**")
-                skip = ("필수 요건 중 ", "우대 요건 중 ")
-                if turn.get("check_notes"):
-                    skip += ("필수 · 확인 필요:", "필수 · 미충족:", "필수 · 추가 확인:", "우대 · 추가 확인:")
-                answer = "\n".join(line for line in answer.splitlines()[1:] if not line.startswith(skip))
+            body = _analysis_body(reply, turn.get("check_notes"))
+            if body is not None:
+                title = " ".join(f"{job['company']} · {job['role']}".split())
+                st.markdown(f"**{title}**")
+                answer = body
         if answer:
             {"error": st.error, "no_data": st.info}.get(reply["status"], st.markdown)(answer)
         if reply["status"] != "ok":

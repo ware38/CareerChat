@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent.chat import _statistics, _summary, chat
+from agent.search_context import statistics_followup
 from rag import jobs, occupations, statistics
 
 
@@ -164,6 +165,69 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(self.candidates.call_args.args[0]["track"], "신입")
         self.assertIn("| 전체 | 4 | SQL 1개(25.0%) |", table["answer"])
         self.assertEqual(chat("표로 보여줘", profile)["answer"], table["answer"])
+
+    @patch("agent.chat.get_client")
+    def test_preferred_count_after_table_keeps_population_despite_wrong_role(self, factory):
+        skill = "정보처리기사"
+        factory.return_value.__enter__.return_value.responses.create.side_effect = [
+            tool("get_skill_stats", skill=skill),
+            tool("summarize_jobs", group_by="role", skill="Java"),
+            tool("get_skill_stats", skill=skill, filters={"role": skill}),
+            tool("search_jobs", mode="within_results", certificates=[skill]),
+        ]
+        profile = {}
+        first = chat("전체 공고 중에서 정보처리기사를 언급한 포지션은 몇 개고 비율은 얼마야?", profile)
+        self.assertEqual(first["stats"]["matched"], 3)
+        self.assertIn("| 전체 | 4 | 정보처리기사 3개(75.0%) |", chat("방금 통계를 표로 보여줘.", profile)["answer"])
+        followup = chat("그중에 정보처리기사를 우대하는 공고만 몇 개야?", profile)
+        self.assertEqual(followup["stats"], dict(skill=skill, total=4, matched=2, rate=0.5))
+        self.assertEqual(profile["_last_stats"], dict(skill=skill, requirement_type="preferred"))
+        table = chat("그걸 표로 보여줘.", profile)
+        self.assertIn("| 전체 | 4 | 정보처리기사 2개(50.0%) |", table["answer"])
+
+    @patch("agent.chat.get_client")
+    def test_count_overrides_list_tool_and_changes_only_requirement_kind(self, factory):
+        scope = dict(skill="SQL", requirement_type="preferred", filters={"location": "서울"})
+        factory.return_value.__enter__.return_value.responses.create.return_value = tool(
+            "search_jobs", mode="within_results", skills=["SQL"])
+        profile = {"_last_stats": scope}
+        reply = chat("그중 필수는 몇 건이야?", profile)
+        self.assertEqual(reply["stats"]["matched"], 1)
+        self.assertEqual(profile["_last_stats"], dict(scope, requirement_type="required"))
+        self.assertEqual(self.candidates.call_args.args[0]["region"], "서울")
+
+    @patch("agent.chat.get_client")
+    def test_restored_bad_certificate_role_does_not_remove_the_location(self, factory):
+        factory.return_value.__enter__.return_value.responses.create.return_value = tool(
+            "get_skill_stats", skill="Java")
+        old = dict(skill="SQLD", filters={"location": "서울", "role": "sqld"})
+        profile = {"_last_stats": old}
+        reply = chat("그중에서는 필수만 몇 건이에요?", profile)
+        self.assertEqual(reply["stats"]["matched"], 1)
+        self.assertEqual(profile["_last_stats"]["filters"], {"location": "서울"})
+        self.assertEqual(old["filters"], {"location": "서울", "role": "sqld"})
+
+    @patch("agent.chat.get_client")
+    def test_certificate_as_role_does_not_block_new_statistics(self, factory):
+        factory.return_value.__enter__.return_value.responses.create.return_value = tool(
+            "get_skill_stats", skill="정보처리기사", filters={"role": "정보처리 기사", "location": "서울"})
+        profile = {}
+        reply = chat("서울에서 정보처리기사 언급은 몇 개야?", profile)
+        self.assertEqual(reply["stats"]["matched"], 3)
+        self.assertEqual(profile["_last_stats"]["filters"], {"location": "서울"})
+
+    def test_only_unambiguous_statistics_followups_reuse_validated_scope(self):
+        scope = dict(skill="C++", group_by="company_size", filters={"role": "백엔드"})
+        new = statistics_followup("그중 C++을 우대하는 공고만 몇 개야?", scope)
+        self.assertEqual(new["group_by"], "company_size")
+        self.assertEqual(new["filters"], scope["filters"])
+        self.assertEqual(new["requirement_type"], "preferred")
+        self.assertNotIn("requirement_type", scope)
+        for message in ("그중 우대만 찾아줘", "그중 우대가 아닌 공고는 몇 개야?", "그중 SQL 우대는 몇 건이야?",
+                        "그중 서울 공고만 몇 개야?", "신입 통계를 표로 보여줘"):
+            self.assertIsNone(statistics_followup(message, scope), message)
+        for invalid in (None, {}, {"skill": 1}, {"skill": "SQL", "filters": {"invalid": True}}):
+            self.assertIsNone(statistics_followup("그중 필수는 몇 건이야?", invalid))
 
     @patch("agent.chat.get_client")
     def test_empty_public_it_population_stays_empty_in_table(self, factory):
