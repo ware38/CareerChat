@@ -1210,6 +1210,73 @@ class ChatTest(unittest.TestCase):
                 chat(prefix + ". 내 프로필에 맞는 데이터 분석 공고 3개 추천해줘.", profile)
                 self.assertEqual(profile.get("projects", []), expected)
 
+    def test_dba_work_survives_a_skills_only_tool_call_and_scores_in_both_views(self):
+        work = "MySQL 데이터베이스를 2년간 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어"
+        profile = {}
+        job = dict(SOURCE, role="DBA", career="경력")
+        self.jobs.search_jobs.return_value = [job]
+        self.jobs.get_job_detail.return_value = dict(job, requirements=[
+            dict(kind="required", name=text, evidence=text, applies_to="공통") for text in (
+                "MySQL 기반 데이터베이스를 2년 이상 운영해 본 경험이 있는 분",
+                "데이터베이스 보안, 백업 및 복구에 대한 이해도가 높은 분",
+            )])
+        self.tool("search_jobs", filters={"role": "DBA"}, profile_update={
+            "career": "경력", "experience_years": 2, "skills": ["MySQL", "SQL", "Python"],
+            "certificates": ["SQLD"]})
+        result = chat(f"DBA 경력 2년이야. {work}. SQL과 Python을 쓰고 SQLD 보유했어. "
+                      "나한테 맞는 DBA 공고 3개 추천해줘.", profile)
+        self.assertEqual(profile["projects"], [work])
+        self.assertNotIn(work, str(self.jobs.search_jobs.call_args))
+        self.assertNotIn(work, str(result["search_context"]))
+        self.tool("analyze_skills")
+        detail = chat("이 공고 지원 조건 분석해줘", profile, 42)
+        for reply in (result, detail):
+            self.assertIn("직무적합도 75%", reply["answer"])
+        self.assertEqual(detail["checks"][0]["result"], "unknown")
+
+    def test_save_only_recovers_all_work_without_replacing_education_or_inferring_years(self):
+        profile = {}
+        first = "MySQL을 1.5년간 운영했습니다"
+        second = "Node.js로 주문 API를 직접 구현했어요"
+        message = f"{first}.{second}. 내 프로필에 저장만 해줘."
+        self.tool("save_profile", projects=["Python 강의 수강", first + "."])
+        chat(message, profile)
+        self.tool("search_jobs")
+        chat(message, profile)
+        self.assertEqual([s.rstrip(".") for s in profile["projects"]], ["Python 강의 수강", first, second])
+        self.assertNotIn("experience_years", profile)
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_empty_tool_update_can_still_capture_work(self):
+        work = "AWS RDS에서 백업과 복구를 직접 수행했습니다"
+        for tool in ("save_profile", "search_jobs"):
+            with self.subTest(tool=tool):
+                profile = {}
+                self.tool(tool)
+                chat(work + (". DBA 공고 찾아줘" if tool == "search_jobs" else "."), profile)
+                self.assertEqual(profile.get("projects"), [work])
+
+    def test_work_replaces_bare_technology_in_projects_and_excludes_the_job_request(self):
+        profile = {}
+        work = "MySQL을 운영했어, AWS RDS에서 백업과 복구를 담당했어"
+        self.tool("search_jobs", profile_update={"projects": ["MySQL", "AWS", "Java 강의 수강"]})
+        chat(work + ", DBA 공고 추천해줘", profile)
+        self.assertEqual(profile["projects"], ["Java 강의 수강", work])
+        self.assertNotIn("DBA 공고", str(profile))
+
+    def test_do_not_turn_others_plans_or_contact_details_into_work(self):
+        for text in ("동료가 MySQL을 운영했고 AWS 백업도 수행했어", "MySQL 운영을 맡고 싶어요",
+                     "MySQL 운영을 하지 않았어요", "MySQL 운영을 담당한 건 아닙니다", "MySQL을 안 운영했어",
+                     "정보처리기사 필기 공부를 완료했어",
+                     "MySQL을 운영하는 법을 공부했습니다", "공고에는 MySQL을 운영했다고 적혀 있어요",
+                     "예시 이력서: MySQL을 2년간 운영했습니다", "제가 MySQL을 운영했나요?",
+                     "test@example.org에서 MySQL을 운영했어", "010-1234-5678로 연락해서 서버를 구축했어요"):
+            with self.subTest(text=text):
+                profile = {}
+                self.tool("save_profile")
+                chat(text + "\n프로필에 저장만 해줘", profile)
+                self.assertFalse(profile.get("projects"))
+
     def test_correct_invalid_certificate_search_once(self):
         self.tool("search_jobs", certificate="정보처리기사")
         self.tool("search_jobs", certificates=["정보처리기사"], requirement_type="preferred")

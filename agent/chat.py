@@ -6,7 +6,8 @@ import re
 from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import ModelReplyError, explain_jobs, get_client, select_tool
-from agent.profile import FIT_GUIDE, describe_search, has_fit_evidence, personalized_search, remember, search_profile
+from agent.profile import (FIT_GUIDE, describe_search, has_fit_evidence, personalized_search,
+                           recover_work, remember, search_profile)
 from agent.search_context import (check_search_request, check_statistics_request, interest_scope, merge_search,
                                   previous_search, search_snapshot)
 from rag.recommend import requested_role, title_matches
@@ -348,14 +349,16 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
             profile["_last_stats"] = args
         return reply
 
-    if name in ("save_profile", "search_jobs") and SAVE_ONLY.search("".join(message.split())):
-        # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
-        changes = args if name == "save_profile" else args.get("profile_update", {})
-        profile.pop("_asking_interest", None)
-        if not changes:
-            return make_reply("ok", "프로필에 저장할 내용을 알려 주세요.")
-        remember(profile, changes, message)
-        return make_reply("ok", "이 대화의 프로필에 반영했어요.")
+    if name in ("save_profile", "search_jobs"):
+        changes = args if name == "save_profile" else args.setdefault("profile_update", {})
+        recover_work(changes, message)
+        if SAVE_ONLY.search("".join(message.split())):
+            # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
+            profile.pop("_asking_interest", None)
+            if not changes:
+                return make_reply("ok", "프로필에 저장할 내용을 알려 주세요.")
+            remember(profile, changes, message)
+            return make_reply("ok", "이 대화의 프로필에 반영했어요.")
     if delegate_actions and name in ("analyze_skills", "build_roadmap"):
         return dict(make_reply("ok", ""), action="analyze" if name == "analyze_skills" else "roadmap")
     if name == "find_references":

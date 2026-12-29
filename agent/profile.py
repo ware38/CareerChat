@@ -1,10 +1,52 @@
 """같은 대화에서 화면이 넘겨주는 profile 딕셔너리만 사용한다."""
 import re
 
+from agent.conditions import UNCERTAIN
 from agent.tools import LookupFilters
+from rag.profile import TECH
 from rag.recommend import embedding_query, requested_role
+from rag.skill_match import WORK
 
 FIT_GUIDE = "보유 기술, 자격증 또는 프로젝트 경험을 알려 주시면 직무적합도를 비교할 수 있어요."
+
+# Node.js와 1.5년의 점은 유지하고 "운영했습니다.AWS"는 두 문장으로 나눈다.
+SENTENCE = re.compile(r"[\n;!]+|(?<=[가-힣])\.|\.(?=\s|$)")
+COMPLETED = re.compile(
+    rf"(?:(?:{WORK.pattern}|수행|담당|개선|기획|진행|완료)(?:을|를)?\s*"
+    r"(?:(?:했|하였|해\s*봤|맡았)(?:어요?|습니다|다|음|는데요?)|한\s*(?:경험|적)이?\s*있(?:어요?|습니다|다))"
+    r"|만들었(?:어요?|습니다|다|는데요?))(?=$|[,\s])"
+)
+NOT_MY_WORK = re.compile(
+    r"팀원|동료|타인|친구|다른\s*사람|공고|지원자|채용|예시|예를\s*들|"
+    r"고\s*싶|하는\s*법|하기\s*위해|좋겠|(?<![가-힣])(?:안|못)\s+|"
+    r"(?:공부|강의|수강|학습|시험|교육)(?:을|를)?\s*완료|"
+    r"[?@]|https?://|\d{2,3}[-. ]?\d{3,4}[-. ]?\d{4}"
+)
+
+
+def _work_key(value):
+    return " ".join(value.casefold().split()).rstrip(".!")
+
+
+def recover_work(changes, message):
+    """도구가 기술명만 남겼을 때 본인이 마친 작업의 원문을 보완한다."""
+    for sentence in SENTENCE.split(message):
+        part = sentence.strip()
+        actions = list(COMPLETED.finditer(part))
+        if not actions or actions[-1].end() > 160:
+            continue
+        # 쉼표로 연결한 작업은 함께 두고, 뒤에 붙인 검색·저장 요청만 제외한다.
+        end = actions[-1].end()
+        tail = part[end:].strip(" ,")
+        if tail and not re.search(r"찾아|추천|보여|소개|저장|기록|등록", tail):
+            continue
+        work = part[:end]
+        if UNCERTAIN.search(work) or NOT_MY_WORK.search(work):
+            continue
+        # 모델이 프로젝트 대신 기술명만 넣었다면 해당 원문과 중복 표시하지 않는다.
+        tools = {m[0].casefold() for m in TECH.finditer(work)}
+        projects = [p for p in changes.get("projects", []) if _work_key(p) not in tools]
+        changes["projects"] = [*projects, work]
 
 
 def has_fit_evidence(profile):
@@ -34,11 +76,13 @@ def remember(profile, changes, message):
     for key in ("skills", "certificates", "projects"):
         if key in changes:
             values = list(profile.get(key, []))
-            known = {s.casefold() for s in values}
+            identity = _work_key if key == "projects" else str.casefold
+            known = {identity(s) for s in values}
             for value in changes[key]:
-                if value and value.casefold() not in known:
+                normalized = identity(value)
+                if value and normalized not in known:
                     values.append(value)
-                    known.add(value.casefold())
+                    known.add(normalized)
             profile[key] = values
 
     # v3의 preferences는 선호순 배열이다. 필수 조건으로 승격한 값은 중복 저장하지 않는다.

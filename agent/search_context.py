@@ -195,14 +195,6 @@ def check_search_request(args, message):
             and not {"career", "experience_years"}.intersection(args.get("clear", []))
             and "experience_years" not in changes and "experience_years" not in args.get("filters", {})):
         args.setdefault("filters", {}).update(career="경력", experience_years=float(years[1]))
-    if not changes.get("projects"):
-        # 완료한 작업을 기술명 하나로만 축약한 경우, 자기소개 문장만 보존한다.
-        for part in re.split(r"[.!]\s+|\n", message):
-            if ("프로젝트" in part and len(part) <= 160
-                    and re.search(r"(?:수행|구현|진행|개발|완료)했(?:어|습니다|어요)?[.]?$", part.strip())
-                    and not re.search(r"팀원|타인|동료|다른 사람|공고|추천|지원자|[?@]|\d{3}[- ]?\d{3,4}[- ]?\d{4}", part)):
-                changes["projects"] = [part.strip()]
-                break
     _certificate_filters(args, changes, message)
     _skill_filters(args, changes, message)
     if changes.get("certificates") and not re.search(r"우대|필수|명시|요구|조건|가점", message):
