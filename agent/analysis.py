@@ -3,7 +3,8 @@ import math
 import re
 
 from agent.fit import assess_fit
-from agent.conditions import comparison_name, track_for, unrestricted, year_bounds
+from agent.conditions import (certificate_key, certificate_requirement, comparison_name,
+                              track_for, unrestricted, year_bounds)
 
 
 ASK_CAREER = "신입과 경력 중 어느 전형으로 지원하시나요?"
@@ -61,12 +62,11 @@ def _rate(results, *, after_one_improvement=False):
     return met / len(results)
 
 
-def _summarize(role, checks, profile):
+def _summarize(role, checks, fit):
     if not checks:
         return f"{role}에서 해당 전형에 적용할 요건을 찾지 못했습니다."
 
     lines = [f"{role} 지원 요건을 비교했습니다."]
-    fit = assess_fit(checks, profile)
     lines.append(fit.summary())
     if fit.items:
         lines.append("직접 수행 100점, 보유 기술·관련 수강·인턴 참여 50점, 자격증 지식은 기준에 따라 50점 또는 100점. "
@@ -107,6 +107,9 @@ def _profile_matches(req, profile, known):
         major = profile.get("major")
         options = {m.strip().casefold() for m in majors[1].split(",")}
         return isinstance(major, str) and bool(major.strip()) and major.strip().casefold() in options
+    title = certificate_requirement(text)
+    if title:
+        return any(certificate_key(c) == title for c in profile.get("certificates", []))
     cert = re.fullmatch(r"([^,\s]+)\s+등\s+[^,]+자격증\s*보유자", text)
     if cert:
         return any(c.strip().casefold() == cert[1].casefold() for c in profile.get("certificates", []))
@@ -127,8 +130,8 @@ def scoring_profile(profile):
     return dict(profile, _cert_scores=certificate_scores(profile["certificates"]))
 
 
-def analyze_skills(posting_job_id: int, profile: dict, *, job=None) -> dict:
-    """직무 한 건의 공통·지원 전형 요건을 공고 근거와 함께 v3 Reply로 반환한다."""
+def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=False) -> dict:
+    """기본 응답은 v3. 로드맵은 include_fit=True로 같은 평가의 세부 근거를 받는다."""
     if type(posting_job_id) is not int or not isinstance(profile, dict):
         return make_reply("error", "포지션 번호와 프로필을 확인해 주세요.")
 
@@ -184,4 +187,8 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None) -> dict:
             "result": result,
         })
 
-    return make_reply("ok", _summarize(job["role"], checks, scoring_profile(profile)), [source], checks)
+    fit = assess_fit(checks, scoring_profile(profile))
+    reply = make_reply("ok", _summarize(job["role"], checks, fit), [source], checks)
+    if include_fit:
+        reply["fit"] = fit.as_dict()
+    return reply

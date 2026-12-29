@@ -1,6 +1,20 @@
 """추출과 분석에서 함께 쓰는 공고의 단순 경력·무관 표기 해석."""
 import re
 
+from rag.profile import CERTIFICATE
+
+
+def certificate_key(name):
+    """SQLD (SQL 개발자)와 SQLD의 표기를 통일한다."""
+    return "".join(name.partition("(")[0].casefold().split())
+
+
+def certificate_requirement(text):
+    """이름 하나의 보유 조건만 처리한다. 복합 문장의 일부를 자격증으로 대체하지 않는다."""
+    title = "".join(text.casefold().strip().lstrip("·ㆍ•* -").rstrip(".").split())
+    title = re.sub(r"(?:자격증|자격|보유자?|소지자?|필수|우대|\(필수\))+$", "", title)
+    return title if CERTIFICATE.fullmatch(title) else None
+
 
 def unrestricted(text):
     """'경력 무관'은 제한이 없다. '학력 무관, 학사 우대'처럼 다른 조건도 있으면 보존한다."""

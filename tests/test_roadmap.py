@@ -12,6 +12,8 @@ from unittest.mock import patch
 from agent.certificates import find_certificates, get_schedules, parse_schedule, plan_rounds, related_certificates
 from agent.materials import search
 from agent.roadmap import build_roadmap
+from agent.analysis import analyze_skills
+from agent.learning import _advance
 
 SOURCE = {"posting_job_id": 101, "company": "예시기업", "role": "데이터 분석"}
 def check(name, result, kind="required", evidence=None):
@@ -95,6 +97,79 @@ class RoadmapTest(unittest.TestCase):
             broken = build_roadmap(analysis(check("Java", "unmet")), {}, client=FakeClient(text("잘린 답")))
         self.assertEqual(broken["answer"], out["answer"])
         self.assertEqual((out["status"], len(out["steps"])), ("ok", 1))
+
+
+    @staticmethod
+    def analyze(profile, *texts):
+        job = dict(SOURCE, requirements=[dict(name=t, evidence=t, kind="required", applies_to="공통")
+                                        for t in texts])
+        return analyze_skills(101, profile, job=job, include_fit=True)
+
+    def test_fit_units_drive_steps_without_editing_eligibility(self):
+        profile = {"projects": ["SQL로 데이터를 추출하고 가공했습니다"], "skills": ["Python"]}
+        data = self.analyze(profile, "학력 대졸 이상", "SQL 데이터 추출·가공", "Python 개발 경험", "Git 사용 경험")
+        snapshot = json.dumps(data)
+        self.assertEqual(data["fit"]["rate"], .5)
+        self.assertEqual([(u["check_index"], u["score"], u["has_evidence"]) for u in data["fit"]["items"]],
+                         [(1, 100, True), (2, 50, True), (3, 0, False)])
+        self.assertEqual(data["fit"]["items"][0]["skills"], ["sql"])
+        self.assertNotIn("SQL로 데이터를", str(data["fit"]))
+        plan = offline(data, profile)
+        self.assertEqual(json.dumps(data), snapshot)
+        self.assertEqual(data["checks"][1]["result"], "unknown")
+        self.assertEqual(plan["steps"], [
+            dict(order=1, action="보완", name="Python 개발 경험"),
+            dict(order=2, action="확인", name="학력 대졸 이상"),
+            dict(order=3, action="확인", name="Git 사용 경험")])
+        self.assertIn("50점", plan["answer"])
+
+    def test_completed_skill_with_duration_only_checks_time(self):
+        profile = {"projects": ["MySQL 운영 경험 2년", "DB를 설계하고 구축했습니다"]}
+        data = self.analyze(profile, "MySQL 기반 데이터베이스를 2년 이상 운영해 본 경험",
+                            "서비스 데이터베이스를 설계하고 구축한 경험")
+        plan = offline(data, profile)
+        self.assertEqual(data["fit"]["rate"], 1)
+        self.assertEqual(len(plan["steps"]), 1)
+        self.assertIn("수행 기간 확인", plan["steps"][0]["name"])
+        self.assertNotIn("설계", plan["answer"])
+
+    def test_split_units_keep_one_parent_and_do_not_hide_unknown(self):
+        profile = {"projects": ["PostgreSQL 활용 경험"]}
+        data = self.analyze(profile, "PostgreSQL 활용 경험 및 DB 설계 및 구축 경험")
+        self.assertEqual([u["check_index"] for u in data["fit"]["items"]], [0, 0])
+        self.assertEqual(offline(data, profile)["steps"], [dict(order=1, action="확인", name="DB 설계 및 구축 경험")])
+
+    def test_certificate_credit_shared_without_refetch_or_double_counting(self):
+        profile = {"certificates": ["SQLD", "SQLP"]}
+        with patch("rag.jobs.certificate_scores", return_value={"sql": (100, "SQLP")}) as fetch:
+            data = self.analyze(profile, "SQL 활용", "SQL 데이터 추출·가공 경험", "SQL Server 운영 경험")
+            self.assertEqual([u["score"] for u in data["fit"]["items"]], [100, 50, 0])
+            plan = offline(data, profile)
+            fetch.assert_called_once_with(profile["certificates"])
+        self.assertIn("SQLP", plan["answer"])
+        self.assertEqual([s["action"] for s in plan["steps"]], ["보완", "확인"])
+        self.assertNotIn("_cert_scores", profile)
+
+    def test_partial_credit_sent_to_advice_and_confirmed_work_left_out(self):
+        profile = {"projects": ["DB 설계 경험"], "skills": ["Java"]}
+        data = self.analyze(profile, "데이터베이스 설계 경험", "Java 개발 경험")
+        client = FakeClient(text('{"1": "작은 API를 만들어 보세요."}'))
+        plan = build_roadmap(data, profile, client=client)
+        steps = json.loads(client.calls[0]["input"])["steps"]
+        self.assertEqual(len(steps), 1)
+        self.assertIn("java", steps[0]["credit"])
+        self.assertEqual(set(plan["steps"][0]), {"order", "action", "name"})
+
+    def test_learning_does_not_ask_for_proven_work_again(self):
+        profile = {"projects": ["SQL로 데이터를 추출하고 가공했습니다"],
+                   "_learning": {"stage": "check", "job_id": 101, "career": None, "answers": []}}
+        job = dict(SOURCE, requirements=[dict(name=t, evidence=t, kind="required", applies_to="공통")
+                                        for t in ("SQL 데이터 추출·가공", "Python 개발 경험")])
+        with patch("agent.analysis.get_job_detail", return_value=job):
+            answer = _advance(profile)
+        self.assertIn("Python", answer["answer"])
+        self.assertNotIn("SQL", answer["answer"])
+        self.assertNotIn("fit", answer)
 
 
 # 2026-12-27에 공단 MCP가 실제로 돌려준 표

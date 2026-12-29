@@ -34,7 +34,7 @@ def load_backend():
     try:
         from agent.analysis import analyze_skills
         from agent.chat import chat
-        return partial(chat, delegate_actions=True), analyze_skills, True
+        return partial(chat, delegate_actions=True), partial(analyze_skills, include_fit=True), True
     except ModuleNotFoundError as error:
         if error.name not in ("agent.analysis", "agent.chat"):
             raise  # 설치가 빠진 경우를 예제로 덮어 숨기지 않는다

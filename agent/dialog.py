@@ -80,12 +80,13 @@ class Dialog:
         if self.search_career:
             profile = dict(profile, career=self.search_career)
         analysis = self.analyze(self.job_id, profile)
+        reply = {k: v for k, v in analysis.items() if k != "fit"}
         if action == "analyze" or analysis["status"] != "ok" or not analysis["checks"]:
-            return analysis
+            return reply
         turn["analysis"] = analysis
         plan = self.roadmap(analysis, {k: v for k, v in profile.items() if not k.startswith("_")})
         turn["plan"] = plan
-        return dict(analysis, status=plan["status"], answer=plan["answer"])
+        return dict(reply, status=plan["status"], answer=plan["answer"])
 
     def _remember(self, reply):
         """화면에 새 목록이 나왔으면 순서와 서버 ID를, 한 건을 분석했으면 그 포지션을 기억한다."""

@@ -160,7 +160,8 @@ def _finish(analysis, profile, hours):
 def _advance(profile):
     """항상 선택한 직무를 다시 읽고, 아직 묻지 않은 필수 요건부터 확인한다."""
     state = profile["_learning"]
-    reply = analyze_skills(state["job_id"], profile)
+    reply = analyze_skills(state["job_id"], profile, include_fit=True)
+    fit = reply.pop("fit", None)
     if reply["status"] != "ok":
         if reply["status"] == "no_data":
             profile.pop("_learning")
@@ -173,8 +174,14 @@ def _advance(profile):
             state["stage"] = "done"
         return reply
 
+    # 이미 수행한 작업은 다시 묻지 않는다. 혼합 조건과 기간은 원문대로 확인한다.
+    units = fit["items"]
+    done = {u["check_index"] for u in units}
+    done.difference_update(u["check_index"] for u in units
+                           if u["score"] < 100 or u["review"] or u["duration"])
+    remaining = [check for i, check in enumerate(reply["checks"]) if i not in done]
     if not state.get("skip_rest"):
-        for check in sorted(reply["checks"], key=lambda c: c["kind"] != "required"):
+        for check in sorted(remaining, key=lambda c: c["kind"] != "required"):
             if check["result"] == "unknown" and check not in state["answers"]:
                 state.update(stage="check", question=check)
                 reply["answer"] = _question(check)
@@ -185,8 +192,9 @@ def _advance(profile):
             state["stage"] = "hours"
             reply["answer"] = "일주일에 몇 시간 공부할 수 있나요? 예: 주 3시간. 아직 모르면 ‘건너뛰기’라고 해 주세요."
             return reply
-        reply = _finish(reply, profile, state["hours"])
-    elif any(c["result"] == "unknown" for c in reply["checks"]):
+        reply = _finish(dict(reply, fit=fit), profile, state["hours"])
+        reply.pop("fit", None)
+    elif any(c["result"] == "unknown" for c in remaining):
         reply["answer"] += "\n건너뛴 요건은 확인 필요로 남겼어요."
     state["stage"] = "done"
     return reply

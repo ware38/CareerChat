@@ -191,7 +191,8 @@ def get_skill_stats(skill: str, filters: dict | None = None, *, requirement_type
 
 
 def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
-                source="supabase", vectorize=None, targets=(), requirement_type=None, terms=(), within_ids=None):
+                source="supabase", vectorize=None, targets=(), requirement_type=None, terms=(), within_ids=None,
+                include_reserve=False):
     """채팅과 팀 API가 공유하는 검색. 번호 선택 시 검색 순위 대신 선택 순서를 보존한다."""
     if type(top_k) is not int or not 1 <= top_k <= 20:
         raise ValueError("top_k는 1~20")
@@ -227,16 +228,20 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
     if semantic and database_role(role or query):
         # 자격증 우대 문장 때문에 DBA가 후보 밖으로 밀리지 않게 한다.
         ordered.sort(key=lambda row: not database_role(row["role"]))
-    return ordered[:top_k]
+    # 맞춤 검색만 동일한 임베딩·정형 필터로 두 묶음을 추가 확보한다.
+    # 처음 한 묶음에서 평가 가능한 공고가 충분하면 예비 후보를 채점하지 않는다.
+    return ordered[:top_k * 3 if include_reserve else top_k]
 
 
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
                 *, profile: dict | None = None, semantic: bool = True,
-                certificates=None, skills=None, requirement_type=None, within_ids=None) -> list[dict]:
+                certificates=None, skills=None, requirement_type=None, within_ids=None,
+                include_reserve=False) -> list[dict]:
     """팀 연동용 Source 목록. 상세 요건은 선택한 ID로 다시 조회한다."""
     terms = [*(certificates or []), *(skills or [])]
     rows = search_rows(query, filters, top_k, profile=profile, semantic=semantic,
-                       terms=terms, requirement_type=requirement_type, within_ids=within_ids)
+                       terms=terms, requirement_type=requirement_type, within_ids=within_ids,
+                       include_reserve=include_reserve)
     for row in rows:
         requirements = row.pop("requirements")
         best = row.pop("best")

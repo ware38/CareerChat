@@ -137,6 +137,15 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual([(c["name"], c["result"]) for c in checks],
                          [("SQL", "unknown"), ("SQLD", "met")])
 
+    def test_certificate_requirement_matches_only_held_credentials(self):
+        self.job["requirements"] = [requirement("SQLD 보유")]
+        for profile, expected in [({"skills": ["SQLD"]}, "unknown"),
+                                  ({"certificates": ["SQLP"]}, "unknown"),
+                                  ({"certificates": ["SQLD (SQL 개발자)"]}, "met")]:
+            result = analyze_skills(101, profile, include_fit=True)
+            self.assertEqual(result["checks"][0]["result"], expected)
+            self.assertEqual(result["fit"]["rate"], 1 if expected == "met" else 0)
+
     def test_saved_posting_bullets_and_certificate_spacing(self):
         self.job.update(career="경력", experienced_min_years=3, experienced_max_years=10)
         evidence = ["* 경력 3년 이상 ~ 10년 이하", "* 정보처리 기사 자격증 보유",

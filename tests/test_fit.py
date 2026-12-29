@@ -147,3 +147,12 @@ class FitTest(unittest.TestCase):
             answer = analyze_skills(441, {**profile, **extra}, job=job)
             self.assertIn(f"직무적합도 {percent}%", answer["answer"])
             self.assertEqual(answer["checks"][0]["result"], "unknown")
+
+    def test_certificate_names_and_technology_do_not_substitute_each_other(self):
+        check = item("SQLD 보유")
+        self.assertEqual(assess_fit([check], {"skills": ["SQL"]}).rate, 0)
+        self.assertEqual(assess_fit([check], {"certificates": ["SQLD (SQL 개발자)"]}).rate, 1)
+        profile = {"_cert_scores": {"sql": (100, "SQLP")}}
+        self.assertEqual(assess_fit([item("SQL Server 활용")], profile).rate, 0)
+        self.assertEqual(assess_fit([item("SQL 활용")], profile).rate, 1)
+        self.assertEqual(assess_fit([item("SQL 프로젝트 경험")], profile).rate, 0)

@@ -7,7 +7,6 @@ from pydantic import ValidationError
 
 from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
-from agent.fit import assess_fit
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
 from agent.search_context import merge_search, previous_search, search_snapshot
@@ -77,27 +76,29 @@ ANSWER_RULES = """검색한 공고와 근거에서 질문에 필요한 내용만
 화면에서 출처를 따로 표시하므로 링크나 직무 번호를 만들지 않는다."""
 
 
-def _recommend(hits, profile, limit, role=""):
-    """검색 후보 안에서만 비교한다. 동률이면 검색 순서를 유지하고, 계산 불가 항목은 뒤에 둔다."""
-    from rag.jobs import get_job_details
-    from rag.recommend import database_role
+PERSONAL_WINDOW = 20
 
-    profile = scoring_profile(profile)
+
+def _score_candidates(hits, profile):
+    """후보의 전체 요건을 조회해 포지션별로 평가한다."""
+    from rag.jobs import get_job_details
+
     details = get_job_details([hit["posting_job_id"] for hit in hits])
     ranked = []
     for hit in hits:
         job_id = hit["posting_job_id"]
         if job_id not in details:
             continue
-        analysis = analyze_skills(job_id, profile, job=details[job_id])
+        analysis = analyze_skills(job_id, profile, job=details[job_id], include_fit=True)
         checks = analysis["checks"]
-        fit = assess_fit(checks, profile)
-        reason = fit.summary() if checks else analysis["answer"]
-        confirmed = [item.name for item in fit.items if item.points == 100]
-        pending = [item.name for item in fit.items if item.points is None]
+        fit = analysis.get("fit", {})
+        items = fit.get("items", [])
+        reason = fit["summary"] if checks else "직무적합도 산정 보류 · " + analysis["answer"]
+        confirmed = [item["name"] for item in items if item["score"] == 100]
+        pending = [item["name"] for item in items if not item["has_evidence"]]
         if confirmed:
             reason += " · 100점 역량: " + ", ".join(confirmed[:2])
-        credit = [item.reason for item in fit.items if item.points and "지식 인정" in item.reason]
+        credit = [item["reason"] for item in items if item["score"] and "지식 인정" in item["reason"]]
         if credit:
             reason += " · " + ", ".join(dict.fromkeys(credit))
         if pending:
@@ -105,33 +106,46 @@ def _recommend(hits, profile, limit, role=""):
         missing = [c for c in checks if c["kind"] == "required" and c["result"] == "unmet"]
         if missing:
             reason += " · 필수 미충족: " + missing[0]["evidence"][:85]
-        ranked.append((fit.rate, hit, reason))
+        ranked.append((fit.get("rate"), hit, reason))
 
-    ranked.sort(key=lambda row: row[0] if row[0] is not None else -1, reverse=True)
+    return ranked
+
+
+def _recommend(hits, profile, limit, role=""):
+    """산정 가능 여부, DBA 우선 여부, 점수 순으로 정렬한다. 동률이면 기존 검색 순서다."""
+    from rag.recommend import database_role
+
+    profile = scoring_profile(profile)
+    ranked = _score_candidates(hits[:PERSONAL_WINDOW], profile)
+    if len(hits) > PERSONAL_WINDOW and sum(rate is not None for rate, _, _ in ranked) < limit:
+        ranked.extend(_score_candidates(hits[PERSONAL_WINDOW:], profile))
     if not ranked:
         return make_reply("no_data", "공고 상세 정보가 변경됐어요. 다시 검색해 주세요.")
+
     db_request = database_role(role)
-    if db_request:
-        ranked.sort(key=lambda row: not database_role(row[1]["role"]))
+    ranked.sort(key=lambda row: (row[0] is None, db_request and not database_role(row[1]["role"]),
+                                 -(row[0] or 0)))
     total = len(ranked)
     ranked = ranked[:limit]
-    if all(rate == 0 for rate, _, _ in ranked):
-        intro = "표시된 공고의 직무적합도가 모두 0%여서 검색 순서를 유지했어요. 근거가 부족한 역량은 0점으로 계산해요."
-    elif any(rate is not None for rate, _, _ in ranked):
-        intro = (f"후보 {total}건 중 {len(ranked)}건을 필수 역량 적합도순으로 정리했어요. "
-                 "근거가 부족한 역량은 0점으로 계산하며 지원 자격은 따로 확인해야 해요.")
+    rates = [rate for rate, _, _ in ranked if rate is not None]
+    deferred = len(ranked) - len(rates)
+    if not rates:
+        intro = "표시된 공고는 모두 직무적합도 산정을 보류했어요. 아래에서 공고별 사유를 확인해 주세요."
     else:
-        intro = "평가할 필수 역량이 없거나 지원 전형을 확인해야 해서 검색 순서를 유지했어요."
-    if db_request:
-        direct = sum(database_role(hit["role"]) for _, hit, _ in ranked)
-        if not direct:
-            intro = "조건에 맞는 DB 엔지니어·DBA 공고가 없어 관련 직무를 적합도순으로 보여드려요."
+        intro = f"후보 {total}건 중 적합도를 계산한 공고 {len(rates)}건을 보여드려요."
+        if db_request:
+            direct = sum(database_role(hit["role"]) for _, hit, _ in ranked[:len(rates)])
+            if direct:
+                intro += f" DB 엔지니어·DBA {direct}건을 먼저 표시해요."
+            else:
+                intro += " 적합도를 계산할 수 있는 DB 엔지니어·DBA 공고가 없어 관련 직무를 보여드려요."
+        if any(rates):
+            intro += " 같은 직무 그룹에서는 적합도가 높은 순서예요." if db_request else " 직무적합도가 높은 순서예요."
         else:
-            intro = f"후보 {total}건 중 DB 엔지니어·DBA {direct}건을 먼저 보여드려요."
-            if len(ranked) > direct:
-                intro += f" 관련 직무 {len(ranked)-direct}건은 별도로 표시했어요."
-            intro += " 각 그룹은 적합도순입니다."
+            intro += " 산정한 결과가 모두 0%여서 검색 순서를 유지했어요."
         intro += " 근거가 부족한 역량은 0점으로 계산해요."
+        if deferred:
+            intro += f" 산정을 보류한 공고 {deferred}건은 목록 끝에 덧붙였어요."
     lines = [intro]
     for i, (_, hit, reason) in enumerate(ranked, 1):
         if db_request and not database_role(hit["role"]):
@@ -213,12 +227,13 @@ def _execute(name, args, profile, job_id):
         )
         return make_reply("ok", f"{job['company']}의 {job['role']} 공고입니다.", [source])
 
-    analysis = analyze_skills(job_id, profile)
+    analysis = analyze_skills(job_id, profile, include_fit=name == "build_roadmap")
     if name == "build_roadmap" and analysis["status"] == "ok" and analysis["checks"]:
         from agent.roadmap import build_roadmap
 
         plan = build_roadmap(analysis, learning.public_profile(profile))
-        return dict(analysis, status=plan["status"], answer=plan["answer"])
+        analysis = dict(analysis, status=plan["status"], answer=plan["answer"])
+    analysis.pop("fit", None)
     return analysis
 
 
@@ -324,7 +339,7 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         return dict(make_reply("ok", result["answer"]), references=result["sources"])
 
     # 검색 범위와 화면에 표시할 개수를 분리한다. 후속 검색에는 요청 개수만 보존한다.
-    lookup = dict(args, top_k=20) if personal else args
+    lookup = dict(args, top_k=PERSONAL_WINDOW, include_reserve=True) if personal else args
     reply = _execute(name, lookup, profile, job_id)
     if personal and reply["sources"]:
         scoring = dict(profile)

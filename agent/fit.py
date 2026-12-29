@@ -2,7 +2,8 @@
 import re
 from dataclasses import dataclass
 
-from rag.competencies import codes, split_evidence
+from rag.competencies import split_evidence
+from agent.conditions import certificate_key, certificate_requirement
 from rag.skill_match import matches, parse, requirement
 
 
@@ -11,11 +12,22 @@ class Competency:
     name: str
     points: int | None
     reason: str
+    check_index: int
+    evidence: str
 
     @property
     def score(self) -> int:
         # 미입력과 명시적 경험 없음은 근거 표시만 다르다.
         return self.points if self.points is not None else 0
+
+    def as_dict(self):
+        """같은 원문에서 분리한 역량들은 같은 checks 인덱스를 갖는다."""
+        need = requirement(self.evidence)
+        return dict(check_index=self.check_index, name=self.name, evidence=self.evidence,
+                    score=self.score, has_evidence=self.points is not None, reason=self.reason,
+                    skills=sorted(need.skills), actions=sorted(need.actions),
+                    operator=need.operator, level=need.level, review=need.review,
+                    duration=bool(re.search(r"\d+\s*(?:년|개월)", self.evidence)))
 
 
 @dataclass(frozen=True)
@@ -27,6 +39,9 @@ class JobFit:
         if not self.items:
             return None
         return sum(item.score for item in self.items) / (100 * len(self.items))
+
+    def as_dict(self):
+        return dict(rate=self.rate, summary=self.summary(), items=[item.as_dict() for item in self.items])
 
     def summary(self):
         if not self.items:
@@ -111,6 +126,12 @@ def _internship(entry):
 def _points(text, projects, certificates):
     topic, actions = _subject(text)
     need = requirement(text)
+    # 자격증 이름만 기재한 필수 요건은 실제 보유 목록과 비교한다.
+    cert_name = certificate_requirement(text)
+    if cert_name:
+        if cert_name in certificates:
+            return 100, "해당 자격증 보유"
+        return None, "해당 자격증 보유 확인 필요"
     if not topic and not need.skills:
         return None, "역량명 확인 필요"
     if "자격증" in text:
@@ -192,7 +213,12 @@ def _knowledge(text, profile, projects, held):
     declared = (50, f"{', '.join(overlap)} 보유 기술 · 지식 인정") if overlap else (0, "")
     if need.review or re.search(r"실무|경력|운영|구축|배포|이관|마이그레이션|migration|장애|프로젝트|인턴", text):
         return declared
-    topics = set(codes(text))
+    # 공고와 동일한 기술명 정규화를 사용한다. SQL Server를 SQL로 채점하지 않는다.
+    topics = set(need.skills)
+    if "sql" in topics and "튜닝" in need.actions:
+        topics.add("tuning")
+    if re.search(r"데이터\s*베이스|(?<![a-z0-9])(?:dbms|rdbms)(?![a-z0-9])", text):
+        topics.add("db")
     if re.search(r"설계|백업|복구|보안|성능|관리", text):
         topics.discard("db")
     if not topics:
@@ -215,7 +241,7 @@ def _knowledge(text, profile, projects, held):
 
 
 def _fit_checks(checks):
-    for check in checks:
+    for index, check in enumerate(checks):
         if check["kind"] != "required":
             continue
         text = _clean(check["evidence"])
@@ -228,7 +254,8 @@ def _fit_checks(checks):
             continue
         parts = split_evidence(check["evidence"].strip())
         for part in parts:
-            yield check if len(parts) == 1 else dict(check, name=part, evidence=part)
+            unit = check if len(parts) == 1 else dict(check, name=part, evidence=part)
+            yield index, unit
 
 
 def assess_fit(checks, profile):
@@ -240,11 +267,12 @@ def assess_fit(checks, profile):
                     if TRAINING.search(v) or ABSENT.search(v) or "인턴" in v)
     projects = [(entry, parse(entry)) for entry in projects]
     certificates = {"".join(v.casefold().split()) for v in profile.get("certificates", [])}
+    certificates.update(certificate_key(v) for v in profile.get("certificates", []))
     items = []
-    for check in _fit_checks(checks):
+    for index, check in _fit_checks(checks):
         text = _clean(check["evidence"])
         if check["result"] == "unmet":
-            items.append(Competency(check["name"], 0, "미충족 확인"))
+            items.append(Competency(check["name"], 0, "미충족 확인", index, check["evidence"]))
             continue
         points, reason = _points(text, projects, certificates)
         if points is None and check["result"] == "met" and "인턴" in text:
@@ -257,5 +285,5 @@ def assess_fit(checks, profile):
             knowledge, evidence = _knowledge(text, profile, projects, held)
             if knowledge > (points or 0):
                 points, reason = knowledge, evidence
-        items.append(Competency(check["name"], points, reason))
+        items.append(Competency(check["name"], points, reason, index, check["evidence"]))
     return JobFit(items)

@@ -25,7 +25,7 @@ def load_input():
             st.warning("B의 분석 기능이 아직 연결되지 않아 예시를 보여드려요.")
         else:
             with st.spinner("선택한 공고의 지원 조건을 확인하고 있어요."):
-                return analyze_skills(job_id, profile), profile, False
+                return analyze_skills(job_id, profile, include_fit=True), profile, False
     example = json.loads((HERE / "roadmap_example.json").read_text(encoding="utf-8"))
     return example["analysis"], example["profile"], True
 
