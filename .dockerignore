@@ -10,6 +10,7 @@ agent/**
 !agent/materials.json
 !agent/materials_vectors.json
 !agent/exam_plan_2027.json
+!agent/programs.json
 !database/
 database/**
 !database/connection.py
@@ -18,6 +19,7 @@ database/**
 frontend/**
 !frontend/*.py
 !frontend/roadmap_example.json
+!frontend/resume_example.txt
 !rag/
 rag/**
 !rag/*.py

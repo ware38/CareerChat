@@ -11,15 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agent.programs import HEADER  # noqa: E402
+from agent.resume import rows_from, spoken  # noqa: E402
 from agent.roadmap import build_roadmap  # noqa: E402
 from frontend import history
 from agent.dialog import Dialog  # noqa: E402
+from frontend.goal import show_goal  # noqa: E402
 from frontend.roadmap import show_certificates, show_checks  # noqa: E402
 
 EXAMPLES = [
+    "나한테 맞는 서울 신입 공고를 추천해줘",
     "수도권 신입 공고 찾아줘",
     "영남권 백엔드 개발자 공고 추천해줘",
-    "기업 규모별 요구 역량 통계 보여줘",
     "데이터 분석가에게 필요한 기술은?",
 ]
 
@@ -51,24 +54,40 @@ def profile_form(dialog):
     with st.sidebar.expander("내 프로필"), st.form(f"profile{version}", border=False):
         st.caption("저장하면 현재 대화와 새 대화에 적용돼요. 이전 대화는 당시 프로필을 유지해요.")
         major = st.text_input("전공", p["major"] or "", key=f"major-{version}")
+        left, right = st.columns(2)
+        gpa = left.number_input("학점", 0.0, 5.0, p.get("gpa"), 0.1, key=f"gpa-{version}", placeholder="3.8")
+        scales = [4.5, 4.3, 4.0]
+        scale = right.selectbox("만점", scales, key=f"scale-{version}",
+                                index=scales.index(p["gpa_scale"]) if p.get("gpa_scale") in scales else 0)
         career = st.selectbox("구분", ["선택 안 함", "신입", "경력"],
                               key=f"career-{version}", index=["선택 안 함", "신입", "경력"].index(p["career"] or "선택 안 함"))
         years = st.number_input(
             "경력 연수", 0.0, 100.0, float(p["experience_years"] or 0),
             step=0.5, key=f"years-{version}", help="경력일 때만 써요.",
         )
-        skills = st.text_input("기술", ", ".join(p["skills"]), key=f"skills-{version}", placeholder="SQL, Python")
-        certificates = st.text_input("자격증", ", ".join(p["certificates"]), key=f"certs-{version}", placeholder="SQLD")
-        projects = st.text_area("프로젝트", "\n".join(p["projects"]), key=f"projects-{version}", placeholder="한 줄에 하나씩")
         if st.form_submit_button("저장", width="stretch"):
+            if gpa and gpa > scale:
+                st.error("학점이 만점보다 커요. 다시 확인해 주세요.")
+                return
             career = None if career == "선택 안 함" else career
             dialog.profile = dict(p, major=major.strip() or None, career=career,
                                   experience_years={"신입": 0, "경력": years}.get(career),
-                                  skills=split(skills), certificates=split(certificates),
-                                  projects=[v.strip() for v in projects.splitlines() if v.strip()])
+                                  gpa=gpa or None, gpa_scale=scale if gpa else None)
             history.snapshot(st.session_state.book, dialog, save_profile=True)
             history.persist()
             st.rerun()
+
+
+def show_history(dialog):
+    """적합도 계산에 쓰는 이력. 고치는 곳은 '내 이력' 화면 한 곳이다."""
+    rows, said = rows_from(dialog.profile), spoken(dialog.profile)
+    with st.sidebar.expander(f"내 이력 {len(rows) + len(said)}개", expanded=bool(rows or said)):
+        for row in rows:
+            st.markdown(f"- {row['type']} · {row['name']}")
+        for text in said:
+            st.markdown(f"- 대화 · {text}")
+        if not rows and not said:
+            st.write("위쪽 '내 이력'에서 이력서를 넣으면 적합도를 계산할 수 있어요.")
 
 
 def show_excerpt(excerpt):
@@ -108,8 +127,11 @@ def show_jobs(rows, dialog, latest, related_ids=None):
 def show_turn(turn, dialog, latest):
     st.chat_message("user").text(turn["message"])
     reply, plan = turn["reply"], turn["plan"]
+    goal = latest and plan and reply["status"] == "ok" and turn.get("profile") is not None
     with st.chat_message("assistant"):
         answer = reply["answer"]
+        if goal:  # 부트캠프·인턴은 아래에서 오르는 점수와 함께 보여준다
+            answer = answer.split(HEADER)[0]
         if reply["checks"] and not plan and reply["sources"]:
             job = reply["sources"][0]
             # 요건별 집계는 아래 그룹 제목에 표시하되 상담 질문과 안내는 그대로 둔다.
@@ -126,6 +148,8 @@ def show_turn(turn, dialog, latest):
             st.caption(f"{job['company']} · {job['role']} 기준")
             if plan["certificates"]:
                 show_certificates(plan["certificates"])
+            if goal:
+                show_goal(turn, dialog, f"goal{len(dialog.turns)}-")
         elif reply["checks"]:
             show_checks(reply["checks"])
             if latest and dialog.job_id and st.button("이 공고의 준비 로드맵 보기"):
@@ -144,12 +168,17 @@ def show_turn(turn, dialog, latest):
             st.caption(f"{s['skill']} 언급: 모집 직무 {s['total']}개 중 {s['matched']}개")
 
 
-def main():
+def get_dialog():
+    """상담과 내 이력 화면이 같은 대화와 프로필을 쓴다."""
     if "common_dialog" not in st.session_state:
         chat, analyze, real = load_backend()
         st.session_state.common_dialog = Dialog(chat, analyze, build_roadmap)
         st.session_state.real_backend, st.session_state.form_version = real, 0
-    dialog = st.session_state.common_dialog
+    return st.session_state.common_dialog
+
+
+def main():
+    dialog = get_dialog()
     new_chat = st.sidebar.empty()
     history.sync(dialog)
 
@@ -157,10 +186,13 @@ def main():
     if new_chat.button("새 대화", icon=":material/add:", width="stretch"):
         history.switch(dialog)
     profile_form(dialog)
+    show_history(dialog)
     history.history_list(dialog)
     if not st.session_state.real_backend:
         st.warning("가상 예제로 실행 중이에요. A·B의 기능이 합쳐지면 실제 공고로 바뀌어요.")
 
+    if not dialog.turns and not rows_from(dialog.profile):
+        st.info("먼저 위쪽 **내 이력**에서 이력서를 넣으면, 적합도 순으로 추천받고 목표까지 계획을 세울 수 있어요.")
     if not dialog.turns:
         st.subheader("어떤 일을 찾고 있나요?")
         st.write("희망 지역이나 직무를 알려 주세요. 추천 공고에서 지원 조건을 비교하고 준비 계획까지 이어갈 수 있어요.")

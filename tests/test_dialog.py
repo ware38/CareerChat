@@ -161,6 +161,14 @@ class DialogTest(unittest.TestCase):
         turn = self.dialog.ask("첫 번째는 뭘 준비해야 해?")
         self.assertEqual((turn["reply"]["answer"], turn["plan"]), ("신입과 경력 중 어느 전형인가요?", None))
 
+    def test_말로_목표를_정할_수_있다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.ask("첫 번째 조건은?")
+        turn = self.dialog.ask("목표를 90%로 올리려면?")
+        self.assertEqual((self.dialog.goal, turn["plan"]["answer"]), (90, "계획"))
+        self.dialog.reset()
+        self.assertEqual(self.dialog.goal, 80)
+
     def test_새_대화는_모두_지운다(self):
         self.dialog.ask("공고 추천해줘")
         self.dialog.profile = dict(self.dialog.profile, skills=["SQL"])
