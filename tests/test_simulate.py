@@ -1,8 +1,8 @@
-"""API 키와 B의 코드 없이 실행: python -m unittest tests.test_simulate -v"""
+"""모의 프로필과 실제 분석 함수를 사용하며 API와 공유 DB에는 접속하지 않는다."""
 import unittest
 from datetime import date
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from agent.analysis import analyze_skills
 from agent.resume import apply, rows_from
@@ -103,8 +103,12 @@ class SimulateTest(unittest.TestCase):
 
     def test_경력에게_인턴을_권하지_않는다(self):
         for career, expected in (("신입", True), ("경력", False)):
-            plan = make_plan(checks("무역 사무"), dict(profile(), career=career), 100, today=TODAY, assess=assess)
-            self.assertEqual("인턴" in [a["kind"] for a in plan["steps"] + plan["others"]], expected)
+            # 실제 평가기는 공고의 '무역 사무'와 과정의 개별 주제 '무역', '사무'를 대조한다.
+            plan = make_plan(checks("무역 사무"), dict(profile(), career=career), 100, today=TODAY)
+            interns = [a for a in plan["steps"] + plan["others"] if a["kind"] == "인턴"]
+            self.assertEqual(bool(interns), expected)
+            if expected:
+                self.assertEqual(interns[0]["rows"][0]["skills"], ["무역", "사무"])
 
     def test_모집이_끝난_과정은_계획에_넣지_않는다(self):
         plan = self.plan(["Kotlin", "포토샵", "알고리즘"], profile(), goal=100)
@@ -113,6 +117,50 @@ class SimulateTest(unittest.TestCase):
 
     def test_학력은_활동으로_채우라고_하지_않는다(self):
         self.assertEqual(self.plan(["학사 이상"], profile())["steps"], [])
+
+    def test_경력_기간을_교육과_팀과제로_만들지_않는다(self):
+        for name in ("네트워크 장비 운영 3년 이상", "MySQL 기반 데이터베이스를 2년 이상 운영해 본 경험이 있는 분",
+                     "Java로 웹 서비스를 6개월 개발한 경험"):
+            with self.subTest(name=name):
+                plan = make_plan(checks(name), {"career": "경력"}, today=TODAY)
+                self.assertEqual((plan["before"], plan["after"]), (0, 0))
+                self.assertEqual(plan["steps"] + plan["others"], [])
+                self.assertIn(name, plan["left"])
+
+    def test_기간_포함_요건은_기존_점수만_유지하고_별도_기술은_추천한다(self):
+        name = "MySQL 운영 2년 이상"
+        person = {"career": "경력", "skills": ["MySQL"], "experience_years": 3}
+        plan = make_plan(checks(name, "Python 개발 경험"), person, 100, today=TODAY)
+        self.assertGreater(plan["after"], plan["before"])
+        self.assertLess(plan["after"], 100)
+        self.assertIn(name, plan["left"])
+        for activity in plan["steps"] + plan["others"]:
+            self.assertNotIn("2년", str(activity["rows"]))
+        self.assertEqual(add(person, plan["steps"])["experience_years"], 3)
+
+    def test_실제_과정에는_등록된_주제만_기재한다(self):
+        plan = make_plan(checks("SQL 및 Oracle RAC 운영 경험"), profile(), today=TODAY)
+        courses = [a for a in plan["steps"] + plan["others"] if "코드잇 스프린트 데이터 과학자" in a["title"]]
+        self.assertTrue(courses)
+        for course in courses:
+            self.assertEqual(course["rows"][0]["skills"], ["SQL"])
+            self.assertFalse(course["rows"][0]["output"])
+
+    def test_같은_개수의_대안으로_바꾸면_선택한_활동_점수로_안내한다(self):
+        from frontend import goal
+
+        plan = dict(before=0, after=50, steps=[{}, {}], others=[{"rows": []}, {"rows": []}],
+                    left=["성실한 소통"], items=[("Python 개발 경험", 0), ("성실한 소통", 0)])
+        turn = {"profile": {}, "analysis": {"checks": [], "sources": [{}]}}
+        with patch.object(goal, "st") as ui, patch.object(goal, "_compare"), \
+                patch.object(goal, "make_plan", return_value=plan), \
+                patch.object(goal, "_activity", side_effect=[False, False, True, True]), \
+                patch.object(goal, "after", return_value=([("Python 개발 경험", 50), ("성실한 소통", 0)], 25)):
+            ui.slider.return_value = 80
+            ui.columns.return_value = [MagicMock() for _ in range(3)]
+            goal.show_goal(turn, NS(goal=80), "test")
+            self.assertIn("55%p", ui.info.call_args.args[0])
+            self.assertIn("Python 개발 경험", ui.info.call_args.args[0])
 
     def test_B의_계산으로_자격증과_프로젝트가_오른다(self):
         self.table.return_value = TABLE

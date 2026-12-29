@@ -4,7 +4,7 @@ AI가 과정을 지어내지 않도록, 직접 정리한 목록(programs.json)�
   확인:  python -m agent.programs "데이터 분석" "SQL" "Python"      (직무, 부족한 요건들)
 """
 import json
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from agent.materials import _mentions
@@ -14,23 +14,31 @@ MAX_EACH = 2
 HEADER = "\n\n**부트캠프 · 인턴**\n"
 
 
+def today_kst():
+    return datetime.now(timezone(timedelta(hours=9))).date()
+
+
 def _is_open(program, today):
-    """지금 지원할 수 있는 과정. 접수 마감 전이거나, 마감일은 몰라도 개강 전이어야 한다."""
-    end, start = program["recruit"][1], program["period"][0]
-    if start and start <= today:
+    """접수 시작일과 마감일은 포함하되, 이미 개강한 과정은 제외한다."""
+    begin, end = program["recruit"]
+    start = program["period"][0]
+    if (begin and today < begin) or (start and start <= today):
         return False
     return end >= today if end else bool(start)
 
 
 def _is_recent(program, today):
-    """모집은 끝났지만 최근 1년 안에 모집해 다음 기수를 기다려 볼 만한 과정."""
-    last = program["recruit"][1] or program["period"][0]
-    return bool(last) and (date.fromisoformat(today) - date.fromisoformat(last)).days <= 365
+    """마감 후 365일까지 안내한다. 마감일이 없으면 개강일부터 지난 과정으로 본다."""
+    begin, end = program["recruit"]
+    if (begin and today < begin) or (end and today <= end):
+        return False
+    last = end or program["period"][0]
+    return bool(last) and 0 <= (date.fromisoformat(today) - date.fromisoformat(last)).days <= 365
 
 
 def recommend(steps, role="", *, career=None, today=None):
     """[(과정, 도움이 되는 요건 이름들)]. 지금 지원할 수 있는 과정만 고르고, 하나도 없을 때만 최근에 끝난 과정 하나를 안내한다."""
-    today = (today or date.today()).isoformat()
+    today = (today or today_kst()).isoformat()
 
     def rank(kind, score):
         rows = [(p, [s["name"] for s in steps if _mentions(p, s["name"])]) for p in PROGRAMS if p["kind"] == kind]
@@ -55,9 +63,17 @@ def _day(text):
     return text.replace("-", ".")
 
 
+def covered_topics(program, requirements):
+    """공고 요건 중 과정에 실제 등록된 주제만 이력 예시와 로드맵에서 공유한다."""
+    return [topic for topic in program["topics"]
+            if any(_mentions({"topics": [topic]}, text) for text in requirements)]
+
+
 def _line(program, covers, today):
-    end = program["recruit"][1]
-    if _is_open(program, today):
+    begin, end = program["recruit"]
+    if begin and today < begin:
+        when = f"{_day(begin)} 접수 예정"
+    elif _is_open(program, today):
         when = f"**모집 중** (~{_day(end)})" if end else f"**{_day(program['period'][0])} 개강** (접수 마감은 공식 안내에서 확인)"
     elif end and end >= today:
         when = f"이미 시작한 과정, 접수 ~{_day(end)}"
@@ -65,7 +81,8 @@ def _line(program, covers, today):
         when = f"모집 종료 (~{_day(end)}), 다음 기수 확인"
     else:
         when = "모집 종료, 다음 기수 확인"
-    helps = "도움 되는 요건: " + ", ".join(covers) if covers else "희망 직무와 관련된 과정"
+    topics = covered_topics(program, covers)
+    helps = "공고와 겹치는 주제 · " + ", ".join(topics) if topics else "희망 직무와 관련된 과정"
     if program.get("general"):
         helps = "분야를 가리지 않고 지원 가능"
     return (f"- **{program['kind']}** [{program['name']}]({program['url']}) · {when}\n"
@@ -76,7 +93,7 @@ def describe(rows, today=None):
     """추천 결과를 답변 끝에 붙일 문장으로 바꾼다."""
     if not rows:
         return ""
-    today = (today or date.today()).isoformat()
+    today = (today or today_kst()).isoformat()
     return (HEADER + "\n".join(_line(p, covers, today) for p, covers in rows)
             + "\n\n모집 일정은 바뀔 수 있어요. 접수 기간과 지원 자격은 공식 안내에서 꼭 확인하세요.")
 

@@ -4,6 +4,7 @@ import os
 import re
 
 from agent.certificates import find_certificates, get_schedules, related_certificates
+from agent.conditions import DURATION
 from agent.materials import search
 from agent.fit import ELIGIBILITY, assess_fit
 from agent.programs import describe, recommend
@@ -41,10 +42,10 @@ def _plan_checks(analysis, profile):
             continue
         for unit in units:
             part = dict(check, name=unit["name"], evidence=unit["evidence"])
+            if check["result"] == "unknown" and unit["duration"]:
+                todo.append(dict(part, name=unit["name"] + " · 수행 기간 확인", duration=True))
+                continue
             if unit["score"] == 100 and not unit["review"]:
-                # 프로젝트 수행 사실만으로 공고가 요구하는 기간까지 충족한 것은 아니다.
-                if check["result"] == "unknown" and unit["duration"]:
-                    todo.append(dict(part, name=unit["name"] + " · 수행 기간 확인", duration=True))
                 continue
             if unit["review"]:
                 todo.append(part)
@@ -65,7 +66,7 @@ def _make_steps(checks):
                 step = dict(order=len(steps) + 1, action=action, name=item["name"])
                 if item.get("credit"):
                     step["credit"] = item["credit"]
-                if item.get("duration"):
+                if item.get("duration") or DURATION.search(item["evidence"]):
                     step["duration"] = True
                 steps.append(step)
     return steps
@@ -74,7 +75,7 @@ def _make_steps(checks):
 def _pick_certificates(checks, profile):
     """요건에 적힌 자격증을 먼저, 부족한 기술과 관련된 자격증을 다음으로 고른다."""
     owned = " / ".join(profile.get("certificates") or [])
-    todo = [c for c in checks if c["result"] != "met"]
+    todo = [c for c in checks if c["result"] != "met" and not DURATION.search(c["evidence"])]
     names = [n for c in todo for n in find_certificates(f"{c['name']} {c['evidence']}")]
     names += [n for c in todo if c["result"] == "unmet" for n in related_certificates(c["name"])]
     return [n for n in dict.fromkeys(names) if n not in find_certificates(owned)][:MAX_CERTIFICATES]
@@ -184,9 +185,11 @@ def build_roadmap(analysis: dict, profile: dict, *, client=None) -> dict:
     client = client or _default_client()
     certificates = [row for name in _pick_certificates(checks, profile)
                     for row in get_schedules(name)]
-    materials = _pick_materials([s for s in steps if not _fixed_check(s)], client)
+    trainable = [s for s in steps if not _fixed_check(s)]
+    materials = _pick_materials(trainable, client)
     answer = _advice(client, steps, checks, profile, materials) + _links(materials)
-    answer += describe(recommend(steps, analysis["sources"][0].get("role") or "", career=profile.get("career")))
+    if trainable:
+        answer += describe(recommend(trainable, analysis["sources"][0].get("role") or "", career=profile.get("career")))
     # 점수 근거는 조언에만 쓰고 화면으로 내보내는 steps는 v3 규격을 유지한다.
     public_steps = [{k: step[k] for k in ("order", "action", "name")} for step in steps]
     return dict(out, answer=answer, steps=public_steps, certificates=certificates)

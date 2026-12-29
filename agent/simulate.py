@@ -9,8 +9,8 @@ from datetime import date
 from functools import lru_cache
 
 from agent.certificates import find_certificates
-from agent.programs import PROGRAMS, _is_open, _is_recent, _line
-from agent.materials import _mentions
+from agent.conditions import DURATION
+from agent.programs import PROGRAMS, _is_open, _is_recent, _line, covered_topics, today_kst
 from agent.resume import apply, rows_from, with_level
 from rag.skill_match import requirement
 
@@ -134,26 +134,29 @@ def _rows(kind, name, names, output=False, months=None):
     return [[_row(kind, name, texts, output, months)] for texts in _texts(names, not output)]
 
 
-def _is_attitude(name):
-    if re.search(r"학사|석사|박사|학위|학력|대졸|졸업", name):  # 학력은 활동으로 채우는 역량이 아니다
-        return True
-    return bool(ATTITUDE.search(name)) and not re.search(r"[A-Za-z]{2}", name)  # 'Git을 활용한 협업'은 기술이다
+def _can_plan(name):
+    # 실제 경력 기간과 학력은 가상의 활동으로 채우지 않는다. 원래 평가 항목과 분모는 유지한다.
+    if DURATION.search(name) or re.search(r"학사|석사|박사|학위|학력|대졸|졸업", name):
+        return False
+    return not ATTITUDE.search(name) or bool(re.search(r"[A-Za-z]{2}", name))  # 'Git을 활용한 협업'은 기술이다
 
 
 def _learning(items, today, career=None):
     """아직 0점인 역량을 배우는 활동. 과정이 다루는 주제가 요건에 나오면 관련 교육으로 본다."""
-    low = [name for name, points in items if points == 0 and not _is_attitude(name)]
+    low = [name for name, points in items if points == 0]
+    skills = [name for name in low if "자격증" not in name]
     for p in PROGRAMS:
         if career == "경력" and p["kind"] == "인턴" or not (_is_open(p, today) or _is_recent(p, today)):
             continue
-        covers = [name for name in low if "자격증" not in name and _mentions(p, name)]
+        # SQL 과정에 'SQL 및 Oracle RAC 운영 경험' 전체를 이력으로 옮기지 않는다.
+        covers = covered_topics(p, skills)
         if covers:
             details = _line(p, [], today).split("\n")
             yield dict(kind=p["kind"], title=p["name"], open=_is_open(p, today), url=p["url"],
-                       ways=_rows(p["kind"], p["name"], covers, months=_length(p["period"])),
+                       ways=[[_row(p["kind"], p["name"], covers, months=_length(p["period"]))]],
                        info=details[0].split(") · ", 1)[-1] + "  \n" + details[-1].strip("- "))
     # 자격증은 50점인 역량을 100점으로 올리기도 한다
-    lacking = [name for name, points in items if points < 100 and not _is_attitude(name)]
+    lacking = [name for name, points in items if points < 100]
     table = certificate_table() if lacking else ()
     for name in lacking:
         codes = requirement(name.casefold()).skills
@@ -187,9 +190,10 @@ def _candidates(checks, profile, steps, items, today, assess):
         gains = [sum(p for _, p in after(checks, profile, steps + [a], assess)[0]) - before for a in done]
         return max(gains), done[gains.index(max(gains))]
 
-    found = [best(activity) for activity in _learning(items, today, profile.get("career"))]
+    targets = [(name, points) for name, points in items if _can_plan(name)]
+    found = [best(activity) for activity in _learning(targets, today, profile.get("career"))]
     # 배운 적이 있는 역량(50점)만 프로젝트로 완성한다. 0점에서 바로 프로젝트를 권하지 않는다.
-    ready = dict.fromkeys(name for name, points in items if 0 < points < 100 and not _is_attitude(name))
+    ready = dict.fromkeys(name for name, points in targets if 0 < points < 100)
     ready = [name for name in ready if best(_project([name]))[0] > 0]
     if ready:
         found.append(best(_project(ready[:PROJECT_SIZE])))
@@ -200,7 +204,7 @@ def _candidates(checks, profile, steps, items, today, assess):
 
 def make_plan(checks, profile, goal=GOAL, *, job=None, today=None, assess=None):
     """목표에 닿을 때까지 가장 많이 오르는 활동을 차례로 고른다. 평가할 역량이 없으면 None."""
-    today, assess = (today or date.today()).isoformat(), assess or assessor(job)
+    today, assess = (today or today_kst()).isoformat(), assess or assessor(job)
     items, rate = score(checks, profile, assess)
     if rate is None:
         return None

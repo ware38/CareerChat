@@ -3,6 +3,9 @@ import re
 
 from rag.profile import CERTIFICATE, skill_key
 
+# '4년제'와 '2027년 졸업'은 업무 수행 기간이 아니다.
+DURATION = re.compile(r"(?<!\d)(?:\d{1,2}\s*년(?!제|도)|\d{1,3}\s*개\s*월)")
+
 
 def certificate_key(name):
     """SQLD (SQL 개발자)와 SQLD의 표기를 통일한다."""
@@ -121,21 +124,43 @@ def _combine(items, operator):
     return "unknown", joiner.join(label for status, label in items if status == "unknown")
 
 
+# 자격 판정과 적합도 계산이 동일한 수행 문장을 읽는다.
+# "설계하고 구축"과 "개발하고 싶다"는 유지하고, "수강 후 Java로 개발"은 분리한다.
+_PROJECT_BOUNDARY = re.compile(
+    r"[;\n]|[.!?]\s+|(?:와|과)\s*별도로\s+|"
+    r"(?<=수강|수료|이수|학습|공부)\s*후\b\s*,?|"
+    r"(?:했지만|하고|한 뒤|했고|했으며|하며|,)\s*,?\s*(?=[a-z가-힣])"
+    r"(?!싶|개발|구현|운영|구성|관리|배포|테스트|설계|구축|추출|가공|분석|복구|복원|성능|백업|이관|이를)",
+    re.I,
+)
+TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|학습|공부|수업|업무\s*보조|참여|참관")
+_COURSE_ENDINGS = ("· 강의 수강", "· 부트캠프 수료")
+UNCERTAIN = re.compile(
+    r"예정|계획|희망|목표|관심|준비\s*중|(?:하|해\s*보)(?:고\s*싶|려(?:고|는|\b))|"
+    r"못\s*했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|없|팀원(?:만|이)|동료(?:만|가)|"
+    r"다른 사람이|타인|미경험|미사용|미보유|못\s*해|안\s*(?:함|써|해)|하지\s*못"
+)
+
+
+def project_clauses(project):
+    # 이력서의 과정명에 '직접 개발하고 ...'가 들어가도 하나의 수강 기록이다.
+    if project.endswith(_COURSE_ENDINGS):
+        return [project]
+    return _PROJECT_BOUNDARY.split(project)
+
+
+def training_only(part):
+    return part.endswith(_COURSE_ENDINGS) or (
+        TRAINING.search(part) is not None and not re.search(r"직접|본인|담당|결과물", part))
+
+
 def _project_result(skill, action, projects):
     """보유 기술 목록 대신 같은 수행 문장에서 기술과 작업을 확인한다."""
     token = re.compile(r"(?<![a-z0-9])" + re.escape(skill) + r"(?![a-z0-9+#])", re.I)
-    # 학습한 기술과 뒤에서 실제로 사용한 기술을 같은 경험으로 묶지 않는다.
-    boundary = (
-        r"[;\n]|(?:했지만|했으며|했고|하고)(?:\s*,|\s+)|"
-        r"(?:학습|공부)(?:만)?(?:\s*후\b|\s*,)|"
-        r"(?:(?<=수강)|(?<=수료)|(?<=이수))(?:\s*후\b|\s*,)"
-    )
     for project in projects:
-        for part in re.split(boundary, project):
-            if not token.search(part) or re.search(
-                r"예정|계획|참관|보조|팀원|없|못했|않|안\s*했|관심|희망|준비 중|하고 싶|"
-                r"수강|수료|과정\s*이수|교육\s*이수|강의|교육만|학습만|공부만", part
-            ):
+        for part in project_clauses(project):
+            if (not token.search(part) or UNCERTAIN.search(part) or training_only(part)
+                    or re.search(r"참관|보조|팀원|않", part)):
                 continue
             # '개발 입문 부트캠프'의 과정명은 수행 근거에서 제외한다.
             part = re.sub(r"(?:개발|구현|설계|운영|프로젝트)\s*(?:입문\s*)?(?:부트캠프|교육|과정)", "", part)
@@ -182,7 +207,7 @@ def compare_qualification(evidence, profile, *, check_years=None):
         if check_years is None:
             return "unknown", "지원 전형과 실제 경력 연수"
         return check_years(bounds)
-    if re.search(r"\d+\s*(?:년|개월)", text):
+    if DURATION.search(text):
         op, parts = _group(text)
         # '경력 3년 이상 및 Java'만 분리한다. 'Java 또는 Python 경력 3년'은
         # 뒤의 연수가 어디까지 적용되는지 불분명하므로 기술 하나로 판정하지 않는다.

@@ -3,7 +3,10 @@ import re
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from agent.conditions import certificate_key, compare_qualification, has_certificate_requirement
+from agent.conditions import (
+    DURATION, TRAINING, UNCERTAIN, certificate_key, compare_qualification, has_certificate_requirement,
+    project_clauses, training_only,
+)
 from rag.competencies import split_evidence
 from rag.skill_match import Requirement, matches, matches_context, parse, requirement
 
@@ -29,7 +32,7 @@ class Competency:
                     skills=sorted(need.skills), actions=sorted(need.actions),
                     concepts=sorted(need.concepts), action_operator=need.action_operator,
                     operator=need.operator, level=need.level, review=need.review,
-                    duration=bool(re.search(r"\d+\s*(?:년|개월)", self.evidence)))
+                    duration=bool(DURATION.search(self.evidence)))
 
 
 @dataclass(frozen=True)
@@ -62,20 +65,15 @@ ELIGIBILITY = re.compile(
     r"경력.{0,20}\d+\s*년|\d+\s*년.{0,15}경력|신입\s*[·/]\s*경력|신입\s*전형|졸업|병역"
 )
 FRAGMENT = re.compile(r"(?:기본|기초|관련|전문)?\s*(?:지식|경험|역량|이해도?)\s*(?:보유|필수|우대|필요)?[.]?")
-TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|학습|수업|업무\s*보조|참여|참관")
 # 수강 자체를 부정한 경우와 수강 후 실무 경험이 없다고 밝힌 경우를 구분한다.
 NO_TRAINING = re.compile(
     r"(?<![가-힣])미\s*(?:수강|수료|이수)|"
-    r"(?:강의|강좌|수강|교육|학습|수업|수료|이수|부트캠프)(?:을|를|은|는)?\s*"
+    r"(?:강의|강좌|수강|교육|학습|공부|수업|수료|이수|부트캠프)(?:을|를|은|는)?\s*"
     r"(?:(?:경험|이력|한\s*적)?\s*(?:이|은|도)?\s*(?:없|전무)|신청|"
     r"(?:안|못)(?:\s|해|했|함|$)|하지|할|하려|하고\s*싶)"
 )
 ACTION = re.compile(r"구현|개발|설계|구축|작성|분석|배포|운영|관리|제작|실습|수행|사용|활용|구성|적용|연동|처리")
 ABSENT = re.compile(r"(?:경험|학습|수강|사용|활용|해\s*본\s*적)\s*(?:이|은|도)?\s*(?:없|전무)|안\s*해봤")
-UNCERTAIN = re.compile(
-    r"예정|계획|희망|하고\s*싶|목표|관심|준비\s*중|못했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|"
-    r"없|팀원(?:만|이)|동료(?:만|가)|다른 사람이|타인|미경험|미사용|미보유|못\s*해|안\s*(?:함|써|해)|하지\s*못|해\s*보려고"
-)
 
 
 def _clean(text):
@@ -100,12 +98,8 @@ def _subject(text):
 
 
 def _tasks(projects):
-    # 다른 기술로 한 작업이나 앞뒤 절의 부정 표현을 섞지 않는다.
-    # "설계하고 구축"은 한 작업으로, "설계하고 Python으로 분석"은 별개로 본다.
-    boundary = (r"[;\n]|[.!?]\s+|(?:와|과)\s*별도로\s+|(?:하고|한 뒤|했고|했으며|하며|,)\s*(?=[a-z가-힣])"
-                r"(?!싶|개발|구현|운영|구성|관리|배포|테스트|설계|구축|추출|가공|분석|복구|복원|성능|백업|이관|이를)")
     for project in projects:
-        for clause in re.split(boundary, project.casefold()):
+        for clause in project_clauses(project):
             clause = _clean(clause)
             if clause:
                 yield clause
@@ -187,7 +181,7 @@ def _points(text, projects):
             continue
         if UNCERTAIN.search(entry):
             continue
-        if training and not re.search(r"직접|본인|담당|결과물", entry):
+        if training_only(entry):
             best = (50, "관련 교육·업무 참여")
             continue
         if re.search(r"참관|회의|보조|구경|강의만|참여만", entry):

@@ -283,6 +283,31 @@ class AnalysisTest(unittest.TestCase):
                 reply = analyze_skills(101, {"certificates": ["정보처리기사"], "projects": [project]})
                 self.assertEqual([c["result"] for c in reply["checks"]], ["met", expected])
 
+    def test_training_and_work_use_the_same_evidence_for_checks_and_fit(self):
+        self.job["requirements"] = [requirement("Python 개발 경험"), requirement("Java 개발 경험")]
+        absent, studied, built = ("unknown", 0), ("unknown", 50), ("met", 100)
+        for project, expected in [
+            ("Java로 개발하고 싶어요", [absent, absent]),
+            ("Java로 서버를 개발하려 합니다", [absent, absent]),
+            ("Java로 서비스 개발을 못 했습니다", [absent, absent]),
+            ("Python 강의 수강 후 Java로 개발하고 싶어요", [studied, absent]),
+            ("Python 강의 수강 후 Python으로 결제 API 구현하고 싶어요", [studied, absent]),
+            ("Python 강의 수강 후 Java로 서버 개발을 해 보고 싶습니다", [studied, absent]),
+            ("Python 개발 교육 이수 후 Java로 개발하지 않았어요", [studied, absent]),
+            ("Python 개발 교육 수료 후 Java로 서비스 개발", [studied, built]),
+            ("Python 개발 강의 수강 후 Python으로 결제 API 구현", [built, absent]),
+            ("Python 개발 학습만, Java로 서비스 개발", [studied, built]),
+            ("Python 개발 공부 후 Java로 서비스 개발", [studied, built]),
+            ("Python 개발만 공부하고, Java로 개발은 못했음", [studied, absent]),
+            ("Python으로 직접 웹 개발 프로젝트를 마치고 부트캠프 수료", [built, absent]),
+            ("Python 부트캠프에서 직접 웹 서비스 개발", [built, absent]),
+        ]:
+            with self.subTest(project=project):
+                reply = analyze_skills(101, {"projects": [project]}, include_fit=True)
+                self.assertEqual([(check["result"], unit["score"])
+                                  for check, unit in zip(reply["checks"], reply["fit"]["items"], strict=True)],
+                                 expected)
+
     def test_major_and_certificate_options_do_not_share_fields(self):
         reqs = ["전공 : 전기공학과, 전기전자공학과", "정보처리기사·SQLD 등 관련 자격증 보유자",
                 "SQLD 및 정보처리기사 자격증 보유", "자격증 : CCNA, CCNP, CCIE",

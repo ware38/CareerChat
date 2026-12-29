@@ -88,6 +88,16 @@ class FitTest(unittest.TestCase):
         fit = assess_fit([item("Java 개발 경험")], {"projects": ["Java 강의 미수강", "Java로 API 개발"]})
         self.assertEqual(fit.rate, 1)
 
+    def test_learning_activity_title_is_not_a_completed_project(self):
+        from agent.resume import apply
+
+        for activity in ("강의", "부트캠프"):
+            with self.subTest(activity=activity):
+                row = dict(type=activity, name="직접 개발하고 Java로 배포하는 서비스", skills=["Java"],
+                           months=None, output=False)
+                profile = apply({}, [row])
+                self.assertEqual(assess_fit([item("Java 개발 경험")], profile).rate, .5)
+
     def test_confirmed_average_and_one_vote_per_competency(self):
         checks = [item("SQL"), item("Git"), item("Java"), item("Linux"), item("Excel")]
         profile = {"projects": ["SQL 강의 수강", "SQL 부트캠프 수료", "Git 활용 경험",

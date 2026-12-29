@@ -133,6 +133,18 @@ class RoadmapTest(unittest.TestCase):
         self.assertIn("수행 기간 확인", plan["steps"][0]["name"])
         self.assertNotIn("설계", plan["answer"])
 
+    def test_unconfirmed_duration_does_not_become_a_course(self):
+        for person in ({}, {"skills": ["네트워크"]}):
+            with self.subTest(profile=person):
+                plan = offline(self.analyze(person, "네트워크 장비 운영 3년 이상"), person)
+                self.assertIn("직접 수행한 기간", plan["answer"])
+                self.assertNotIn("부트캠프", plan["answer"])
+
+    def test_degree_and_graduation_year_are_not_work_durations(self):
+        plan = offline(self.analyze({}, "4년제 대학 졸업", "2027년 졸업 예정자"))
+        self.assertNotIn("직접 수행한 기간", plan["answer"])
+        self.assertIn("지원 자격을 대조", plan["answer"])
+
     def test_unverified_education_and_duration_cannot_be_decided_by_model(self):
         profile = {"projects": ["MySQL 운영 경험 2년"]}
         data = self.analyze(profile, "학력 : 대졸이상", "MySQL 기반 데이터베이스를 2년 이상 운영해 본 경험",
