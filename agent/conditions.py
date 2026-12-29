@@ -124,12 +124,21 @@ def _combine(items, operator):
 def _project_result(skill, action, projects):
     """보유 기술 목록 대신 같은 수행 문장에서 기술과 작업을 확인한다."""
     token = re.compile(r"(?<![a-z0-9])" + re.escape(skill) + r"(?![a-z0-9+#])", re.I)
+    # 학습한 기술과 뒤에서 실제로 사용한 기술을 같은 경험으로 묶지 않는다.
+    boundary = (
+        r"[;\n]|(?:했지만|했으며|했고|하고)(?:\s*,|\s+)|"
+        r"(?:학습|공부)(?:만)?(?:\s*후\b|\s*,)|"
+        r"(?:(?<=수강)|(?<=수료)|(?<=이수))(?:\s*후\b|\s*,)"
+    )
     for project in projects:
-        for part in re.split(r"[;\n]|(?:했지만|했으며|했고|하고)\s+", project):
+        for part in re.split(boundary, project):
             if not token.search(part) or re.search(
-                r"예정|계획|수강|참관|보조|팀원|없|못했|않|안\s*했|관심|희망|준비 중|하고 싶|강의|교육만", part
+                r"예정|계획|참관|보조|팀원|없|못했|않|안\s*했|관심|희망|준비 중|하고 싶|"
+                r"수강|수료|과정\s*이수|교육\s*이수|강의|교육만|학습만|공부만", part
             ):
                 continue
+            # '개발 입문 부트캠프'의 과정명은 수행 근거에서 제외한다.
+            part = re.sub(r"(?:개발|구현|설계|운영|프로젝트)\s*(?:입문\s*)?(?:부트캠프|교육|과정)", "", part)
             if action in part or (action == "개발" and "구현" in part):
                 return "met", ""
     return "unknown", f"{skill}로 {action}한 프로젝트나 업무 경험"
@@ -204,7 +213,7 @@ def compare_qualification(evidence, profile, *, check_years=None):
         examples = re.search(r"\(([^()]+)\s*등\)", titles)
         if examples:
             titles = examples[1]
-        titles = re.sub(r"\s+등\s+(?:[^,]*자격증|관련)$", "", titles)
+        titles = re.sub(r"\s+등\s+(?:[^,]*자격증|(?:IT\s+|SW\s*개발\s+)?관련)$", "", titles, flags=re.I)
         options = re.split(r"[,·ㆍ]", titles) if examples or " 등 " in text else [titles]
         return _combine([_expression(t.strip(), profile, "certificates") for t in options], "any")
     if "전공" in text:

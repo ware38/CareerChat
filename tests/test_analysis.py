@@ -246,6 +246,43 @@ class AnalysisTest(unittest.TestCase):
                 reply = analyze_skills(101, {"skills": ["Python"], "projects": [project]})
                 self.assertEqual(reply["checks"][0]["result"], expected)
 
+    def test_named_example_in_it_certificate_requirement(self):
+        self.job["requirements"] = [requirement("정보처리기사 등 IT 관련 자격증 보유자", "preferred")]
+        for certificates, expected in [(["정보처리기사"], "met"), (["산업안전기사"], "unknown")]:
+            with self.subTest(certificates=certificates):
+                reply = analyze_skills(101, {"certificates": certificates})
+                self.assertEqual(reply["checks"][0]["result"], expected)
+
+    def test_training_and_other_technology_do_not_prove_python_development(self):
+        self.job["requirements"] = [requirement("Python 개발 경험"), requirement("Java 개발 경험")]
+        for project, expected in [
+            ("Python은 학습만 했고 Java로 서비스 개발", ["unknown", "met"]),
+            ("Python은 학습만 했고, Java로 서비스 개발", ["unknown", "met"]),
+            ("Python 개발자 양성 과정 이수", ["unknown", "unknown"]),
+            ("Python 개발 교육 이수 후 Java로 서비스 개발", ["unknown", "met"]),
+            ("Python은 학습만, Java로 서비스 개발", ["unknown", "met"]),
+            ("Python 개발 입문 부트캠프 수료", ["unknown", "unknown"]),
+            ("Python 개발 강의 수강 후 Python으로 결제 API 구현", ["met", "unknown"]),
+            ("Python 부트캠프에서 직접 웹 서비스 개발", ["met", "unknown"]),
+        ]:
+            with self.subTest(project=project):
+                reply = analyze_skills(101, {"skills": ["Python"], "projects": [project]})
+                self.assertEqual([c["result"] for c in reply["checks"]], expected)
+
+    def test_sw_certificate_and_alternative_development_experience(self):
+        self.job["requirements"] = [
+            requirement("정보처리기사 등 SW 개발 관련 자격증 보유자", "preferred"),
+            requirement("Python 또는 Java를 활용한 개발 경험이 있는 분"),
+        ]
+        for project, expected in [
+            ("Python 개발자 양성 과정 이수", "unknown"),
+            ("Python은 학습만 했고, Java로 서비스 개발", "met"),
+            ("Python 개발 교육 이수 후 Java로 서비스 개발", "met"),
+        ]:
+            with self.subTest(project=project):
+                reply = analyze_skills(101, {"certificates": ["정보처리기사"], "projects": [project]})
+                self.assertEqual([c["result"] for c in reply["checks"]], ["met", expected])
+
     def test_major_and_certificate_options_do_not_share_fields(self):
         reqs = ["전공 : 전기공학과, 전기전자공학과", "정보처리기사·SQLD 등 관련 자격증 보유자",
                 "SQLD 및 정보처리기사 자격증 보유", "자격증 : CCNA, CCNP, CCIE",
