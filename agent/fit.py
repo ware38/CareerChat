@@ -26,6 +26,7 @@ class Competency:
         return dict(check_index=self.check_index, name=self.name, evidence=self.evidence,
                     score=self.score, has_evidence=self.points is not None, reason=self.reason,
                     skills=sorted(need.skills), actions=sorted(need.actions),
+                    concepts=sorted(need.concepts), action_operator=need.action_operator,
                     operator=need.operator, level=need.level, review=need.review,
                     duration=bool(re.search(r"\d+\s*(?:년|개월)", self.evidence)))
 
@@ -151,7 +152,7 @@ def _points(text, projects, certificates):
             if points is None:
                 continue
             if points == 100 and (
-                (need.skills and (need.actions or len(need.skills) > 1) and not matches(need, actual, entry))
+                (need.skills and (need.actions or need.concepts or need.review or len(need.skills) > 1) and not matches(need, actual, entry))
                 or (not need.skills and not all(verb in entry for verb in actions))
             ):
                 points, reason = 50, "인턴 참여 · 요구 작업 일부 확인 필요"
@@ -223,7 +224,7 @@ def _knowledge(text, profile, projects, held):
         topics.discard("db")
     if not topics:
         return declared
-    partial = need.actions or len(topics) > 1 or re.search(r"경험|설계|개발|구현|고급|숙련|전문|능숙", text)
+    partial = need.actions or need.concepts or len(topics) > 1 or re.search(r"경험|설계|개발|구현|고급|숙련|전문|능숙", text)
     best = declared
     for code in sorted(topics):
         score, name = profile.get("_cert_scores", {}).get(code, (0, ""))
@@ -247,7 +248,8 @@ def _fit_checks(checks):
         text = _clean(check["evidence"])
         # 연수는 자격 판정에 남겨 두고, 같은 문장에 명시된 기술 작업은 별도로 평가한다.
         eligibility = re.sub(r"\d+\s*(?:년|개월)\s*(?:이상|이하|미만|초과|[↑↓])?", "", text)
-        if not (requirement(text).skills and requirement(text).actions):
+        need = requirement(text)
+        if not (need.skills and (need.actions or "경험" in text)):
             eligibility = text
         if (text in ("", "신입", "경력", "신입 가능", "경력무관", "경력 무관")
                 or ELIGIBILITY.search(eligibility) or FRAGMENT.fullmatch(text)):

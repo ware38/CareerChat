@@ -27,6 +27,10 @@ NORMALIZE = (
     (r"스프링\s*부트|(?<![a-z])springboot(?![a-z])", "spring boot"),
     (r"(?<![a-z])(?:dbms|rdb|database)(?![a-z])", "db"),
     (r"데이터\s*베이스", "db"),
+    (r"아키텍쳐|(?<![a-z])architecture(?![a-z])", "아키텍처"),
+    (r"(?<![a-z])kernel(?![a-z])", "커널"),
+    (r"(?<![a-z])optimizer(?![a-z])", "옵티마이저"),
+    (r"(?<![a-z])browser(?![a-z])", "브라우저"),
     (r"(?<![a-z])(?:migration|migrate)(?![a-z])|마이그레이션", "이관"),
     (r"백\s*업|(?<![a-z])backup(?![a-z])", "백업"),
     (r"복원|(?<![a-z])restore(?![a-z])", "복구"),
@@ -39,6 +43,9 @@ TOOLS = re.compile(
     r"next\.js|three\.js|webgl|html|css|websocket|graphql|pandas|waf|ips|splunk)(?![a-z0-9])")
 WORK = re.compile(r"설계|구축|구성|개발|구현|작성|추출|가공|정리|분석|시각화|배포|운영|관리|제작|"
                   r"연동|처리|모니터링|튜닝|이관|백업|복구|보안|자동화|수집|테스트")
+# 도구 사용만으로 세부 원리의 이해까지 인정하지 않는다.
+CONCEPT = re.compile(r"커널|아키텍처|옵티마이저|브라우저|(?<![a-z0-9])http(?![a-z0-9]|://)")
+ACTION_CHOICE = re.compile(r"(?:" + WORK.pattern + r")\s*(?:또는|혹은)\s*(?:" + WORK.pattern + r")")
 USAGE = re.compile(r"사용|활용|이용|적용|실습|수행|경험|쿼리|다뤄|다루|해봤")
 TOGETHER = re.compile(r"\s*(?:및|그리고|(?:와|과)\s+|\s+and\s+)\s*")
 CHOICE = re.compile(r"또는|혹은|중\s*(?:하나|[1한])|택\s*1|\bor\b", re.I)
@@ -51,6 +58,8 @@ class Requirement:
     operator: str
     level: str
     review: bool
+    concepts: frozenset[str]
+    action_operator: str
 
 
 @lru_cache(maxsize=4096)
@@ -62,11 +71,15 @@ def requirement(text):
 def _skills(text):
     skills = set(codes(text)) - {"db_design", "db_build"}
     skills.update(m[0].replace(".", "_") for m in TOOLS.finditer(text))
+    if re.search(r"통계\s*(?:모형|모델)|\bstatistical\s+model", text):
+        skills.add("statistical_model")
+    if re.search(r"데이터\s*웨어하우스", text):
+        skills.add("data_warehouse")
     if "데이터 파이프라인" in text:
         skills.add("data_pipeline")
-    if re.search(r"(?<![a-z0-9-])c(?![a-z0-9+#])\s*(?:언어|/\s*c\+\+|개발|활용|사용|프로그래밍)", text) or text == "c":
+    if re.search(r"(?<![a-z0-9-])c(?![a-z0-9+#])\s*(?:언어|/\s*c\+\+|(?:또는|혹은)\s*c\+\+|개발|활용|사용|프로그래밍)", text) or text == "c":
         skills.add("c")
-    if skills & ENGINES:
+    if skills & ENGINES and not re.search(r"(?:(?:또는|혹은)\s*db|(?<![a-z])db\s*(?:또는|혹은))", text):
         skills.discard("db")
     if skills & CLOUDS:
         skills.discard("cloud")
@@ -115,14 +128,25 @@ def parse(text):
         actions -= {"구현"}
         actions.add("개발")
     operator, review = _relation(text, skills)
+    concepts = frozenset(CONCEPT.findall(text))
+    action_operator = "AND"
+    if ACTION_CHOICE.search(text):
+        # 도구 선택과 작업 선택을 구분한다. 여러 조건이 얽히면 원문 확인 대상으로 둔다.
+        if len(actions) == 2 and len(skills) == 1 and len(CHOICE.findall(text)) == 1:
+            action_operator = "OR"
+        else:
+            review = True
+    elif len(skills) == 1 and re.search(r"또는|혹은", text):
+        # 선택지의 한쪽만 인식한 경우 그 기술 하나로 전체 조건을 확정하지 않는다.
+        review = not re.search(r"(?:또는|혹은)\s*(?:이|그)에\s*준하는", text)
     level = "practice" if actions or re.search(r"실무|프로젝트|경험|인턴", text) else (
         "use" if USAGE.search(text) else "knowledge")
-    return Requirement(frozenset(skills), frozenset(actions), operator, level, review)
+    return Requirement(frozenset(skills), frozenset(actions), operator, level, review, concepts, action_operator)
 
 
 def matches(need, actual, entry):
     """한 작업 절의 기술과 수행 내용을 함께 검사한다."""
-    if not need.skills or need.review or actual.operator == "OR":
+    if not need.skills or need.review or actual.review or "OR" in (actual.operator, actual.action_operator):
         return False
     held = set(actual.skills)
     if held & ENGINES:
@@ -132,6 +156,10 @@ def matches(need, actual, entry):
             return False
     elif not need.skills <= held:
         return False
+    if not need.concepts <= actual.concepts:
+        return False
+    if need.action_operator == "OR":
+        return bool(need.actions & actual.actions)
     if not need.actions <= actual.actions:
         return False
     return bool(actual.actions or USAGE.search(entry))

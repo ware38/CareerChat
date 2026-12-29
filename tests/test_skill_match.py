@@ -1,6 +1,7 @@
 """실제 검수본에서 발견한 직무·기술 표기 변형과 복합 조건의 회귀 사례."""
 import unittest
 
+from agent.fit import assess_fit
 from rag.occupations import role_category
 from rag.skill_match import matches, parse, requirement
 
@@ -65,3 +66,43 @@ class SkillMatchTest(unittest.TestCase):
                 self.assertFalse(matches(need, parse("Java 개발"), "Java 개발"))
         entry = "MySQL 또는 PostgreSQL 운영 경험"
         self.assertFalse(matches(requirement("MySQL 운영"), parse(entry), entry))
+
+    def test_tool_alone_does_not_prove_underlying_concepts(self):
+        cases = [
+            ("OS(Windows/Linux 등) 커널 및 시스템 아키텍처 관련 기초 지식 보유",
+             "Linux 사용 경험", "Linux 커널 및 시스템 아키텍처 분석 경험"),
+            ("웹 서비스의 기본 동작 원리(HTTP, 네트워크, 브라우저)에 대한 이해",
+             "네트워크 설정 경험", "HTTP 네트워크와 브라우저 원리 분석 경험"),
+            ("데이터베이스 아키텍처 및 옵티마이저 이해도가 높으신 분",
+             "DB 사용 경험", "DB 아키텍처 및 옵티마이저 분석 경험"),
+        ]
+        for text, basic, detailed in cases:
+            with self.subTest(text=text):
+                checks = [dict(kind="required", name=text, evidence=text, result="unknown")]
+                self.assertLess(assess_fit(checks, {"projects": [basic]}).rate, 1)
+                self.assertEqual(assess_fit(checks, {"projects": [detailed]}).rate, 1)
+        profile = {"_cert_scores": {"network": (100, "CCNA")}}
+        self.assertEqual(assess_fit([dict(checks[0], evidence=cases[1][0])], profile).rate, .5)
+
+    def test_alternative_actions_and_alternative_tools_are_distinct(self):
+        text = "SQL Server 운영 또는 개발 경력이 4년 이상 10년 이하이신 분"
+        check = dict(kind="required", name=text, evidence=text, result="unknown")
+        for project, expected in [("MS SQL 5년 운영", 1), ("SQL Server 개발 경험", 1),
+                                  ("MySQL 운영 경험", 0), ("MS SQL 운영 또는 개발 경험", 0)]:
+            with self.subTest(project=project):
+                fit = assess_fit([check], {"projects": [project]})
+                self.assertEqual(fit.rate, expected)
+                unit = fit.as_dict()["items"][0]
+                self.assertEqual((unit["operator"], unit["action_operator"], unit["duration"]), ("AND", "OR", True))
+        for text, project in [("머신러닝 또는 통계 모델을 활용한 모델 개발 경험", "통계 모델 개발 경험"),
+                              ("5년 이상의 MS SQL 또는 RDB 경험이 있으신 분", "PostgreSQL 운영 경험"),
+                              ("C 또는 C++ 사용 능력", "C 언어 사용 경험")]:
+            with self.subTest(text=text):
+                fit = assess_fit([dict(check, name=text, evidence=text)], {"projects": [project]})
+                self.assertEqual(fit.rate, 1)
+                self.assertEqual(fit.as_dict()["items"][0]["operator"], "OR")
+
+    def test_unresolved_alternatives_need_review(self):
+        for text in ["클라우드 또는 IT 인프라 분야 실무", "Linux 기반 제품 개발 또는 배포 자동화 경력"]:
+            self.assertTrue(requirement(text).review)
+        self.assertFalse(requirement("Python 개발 경력 또는 이에 준하는 역량").review)

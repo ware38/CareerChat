@@ -101,7 +101,9 @@ def structure_preview(db):
         skill_id INTEGER NOT NULL REFERENCES skills,
         operator TEXT NOT NULL CHECK(operator IN ('AND','OR')),
         required_level TEXT NOT NULL CHECK(required_level IN ('knowledge','use','practice')),
-        actions TEXT NOT NULL, review INTEGER NOT NULL CHECK(review IN (0,1)),
+        actions TEXT NOT NULL, concepts TEXT NOT NULL,
+        action_operator TEXT NOT NULL CHECK(action_operator IN ('AND','OR')),
+        review INTEGER NOT NULL CHECK(review IN (0,1)),
         UNIQUE(requirement_id,condition_group,skill_id))""")
     db.execute("""CREATE VIEW IF NOT EXISTS position_competencies AS
         SELECT jc.posting_job_id, r.kind, r.applies_to, r.evidence, s.name AS code, c.*
@@ -114,17 +116,27 @@ def structure_preview(db):
             need = requirement(part)
             for skill in sorted(need.skills):
                 units.append((row["requirement_id"], group, need.operator, need.level,
-                              ",".join(sorted(need.actions)), need.review, CATEGORY, skill))
+                              ",".join(sorted(need.actions)), ",".join(sorted(need.concepts)),
+                              need.action_operator, need.review, CATEGORY, skill))
     db.executemany("INSERT OR IGNORE INTO skills(category,name) VALUES (?,?)",
                    sorted({u[-2:] for u in units}))
     db.executemany("""INSERT INTO job_competencies
-        (requirement_id,condition_group,operator,required_level,actions,review,skill_id)
-        SELECT ?,?,?,?,?,?,skill_id FROM skills WHERE category=? AND name=?""", units)
-    count = db.execute("SELECT COUNT(*) FROM position_competencies").fetchone()[0]
-    if count != len(units) or db.execute("PRAGMA foreign_key_check").fetchone():
+        (requirement_id,condition_group,operator,required_level,actions,concepts,action_operator,review,skill_id)
+        SELECT ?,?,?,?,?,?,?,?,skill_id FROM skills WHERE category=? AND name=?""", units)
+    # 개수만 일치해도 잘못된 역량이나 조건이 연결될 수 있어 전체 필드를 대조한다.
+    restored = db.execute("""SELECT c.requirement_id,c.condition_group,c.operator,c.required_level,
+        c.actions,c.concepts,c.action_operator,c.review,s.category,c.code
+        FROM position_competencies c JOIN skills s USING(skill_id)""")
+    if (Counter(map(tuple, restored)) != Counter(units)
+            or db.execute("PRAGMA foreign_key_check").fetchone()
+            or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"):
         raise ValueError("로컬 역량 연결 검증 실패")
+    tagged, required, review = db.execute("""SELECT count(distinct posting_job_id),
+        count(distinct case when kind='required' then posting_job_id end),
+        count(distinct case when review then requirement_id end) FROM position_competencies""").fetchone()
     print(f"local roles {sum(c != 'unclassified' for c,_ in roles)}/{len(roles)} | "
-          f"competencies {count} | requirements {len({u[0] for u in units})}")
+          f"competencies {len(units)} | requirements {len({u[0] for u in units})}")
+    print(f"구조화된 포지션 {tagged}개 | 필수 역량 포함 {required}개 | 검수할 요건 {review}개")
 
 
 def main():
