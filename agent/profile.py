@@ -4,6 +4,15 @@ import re
 from agent.tools import LookupFilters
 from rag.recommend import embedding_query
 
+FIT_GUIDE = "보유 기술, 자격증 또는 프로젝트 경험을 알려 주시면 직무적합도를 비교할 수 있어요."
+
+
+def has_fit_evidence(profile):
+    """근무 조건과 전공은 검색에만 사용한다. 적합도에는 본인이 입력한 역량 근거가 필요하다."""
+    return any(isinstance(value, str) and value.strip()
+               for field in ("skills", "certificates", "projects")
+               for value in profile.get(field) or [])
+
 
 def _is_required(message, value):
     """다른 조건의 '만'이 이 항목까지 필수로 만드는 것을 막는다."""

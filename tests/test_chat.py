@@ -107,6 +107,22 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(args["filters"], {"location": "영남권", "role": "백엔드"})
         self.assertEqual(args["query"], "Java")
 
+    def test_explicit_job_track_survives_a_missing_filter(self):
+        for message, expected in [
+            ("서울경기권 백엔드 신입 공고 찾아줘", "신입"),
+            ("서울경기권 백엔드 경력직 채용 공고 보여줘", "경력"),
+            ("신입·경력 공고 모두 보여줘", None),
+            ("신입 공고만 보는 조건은 해제해줘", None),
+            ("신입 공고 제외해줘", None),
+        ]:
+            with self.subTest(message=message):
+                self.tool("search_jobs", filters={"role": "백엔드", "location": "서울경기권"})
+                self.answer("검색 결과")
+                reply = chat(message, {})
+                filters = self.jobs.search_jobs.call_args.kwargs["filters"]
+                self.assertEqual(filters.get("career"), expected)
+                self.assertEqual(reply.get("search_career"), expected)
+
     def test_seoul_gyeonggi_search(self):
         from rag.regions import matches, region_text
 
@@ -318,6 +334,82 @@ class ChatTest(unittest.TestCase):
         reply = chat("저도 취업하고 싶어요!", {"skills": ["Python"]})
         self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "Python")
         self.assertEqual(reply["sources"], [SOURCE])
+
+    def test_intro_and_job_request_select_search_and_keep_role_and_profile(self):
+        profile = {}
+        self.tool("search_jobs", filters={"role": "DB 엔지니어"}, top_k=3,
+                  profile_update={"career": "경력", "experience_years": 2, "skills": ["Java", "SQL"],
+                                  "certificates": ["정보처리기사", "빅데이터분석기사", "ADsP", "SQLD"]})
+        reply = chat("DB엔지니어 경력 2년, 스택은 java SQL 전반 사용가능, 정보처리기사 빅데이터분석기사 "
+                     "ADsP SQLD 보유중 각종 프로젝트 수상 경력 다수\nDB 엔지니어 채용공고 3개 찾아줘", profile)
+        self.assertEqual(self.requests[0]["tool_choice"], {"type": "function", "name": "search_jobs"})
+        self.jobs.search_jobs.assert_called_once()
+        args = self.jobs.search_jobs.call_args.kwargs
+        self.assertEqual(args["filters"], {"career": "경력", "role": "DB 엔지니어"})
+        self.assertEqual(args["profile"]["experience_years"], 2)
+        self.assertEqual(reply["search_context"]["args"]["top_k"], 3)
+        self.assertEqual(profile["certificates"], ["정보처리기사", "빅데이터분석기사", "ADsP", "SQLD"])
+        self.assertNotIn("certificates", args)
+
+    def test_save_only_cancels_pending_recommendation(self):
+        profile = {}
+        chat("취업하고 싶어", profile)
+        self.tool("save_profile", skills=["SQL"])
+        reply = chat("SQL 사용 가능해. 공고 추천하지 말고 프로필에 저장만 해줘.", profile)
+        self.assertEqual(self.requests[0]["tool_choice"], "auto")
+        self.assertEqual(profile["skills"], ["SQL"])
+        self.assertNotIn("_asking_interest", profile)
+        self.jobs.search_jobs.assert_not_called()
+        self.assertEqual(reply["sources"], [])
+
+    def test_save_only_does_not_search_even_if_the_model_selects_search(self):
+        profile = {}
+        self.tool("search_jobs", profile_update={"skills": ["SQL"]}, filters={"role": "DBA"})
+        reply = chat("SQL 사용 가능해. 공고는 추천하지 말고 프로필에 저장만 해 줘.", profile)
+        self.assertEqual(profile["skills"], ["SQL"])
+        self.assertFalse(reply["sources"])
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_profile_mention_does_not_force_search_for_statistics(self):
+        self.tool("get_skill_stats", skill="SQL")
+        self.jobs.get_skill_stats.return_value = dict(skill="SQL", matched=4, total=10, rate=0.4)
+        chat("저는 SQL 사용 가능해요. SQL을 쓰는 공고 비율이 얼마야?", {})
+        self.assertEqual(self.requests[0]["tool_choice"], "auto")
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_job_title_is_not_a_statement_about_my_projects(self):
+        for role in ("프로젝트 매니저", "풀스택"):
+            self.tool("search_jobs", filters={"role": role})
+            self.answer("검색 결과")
+            reply = chat(f"{role} 공고 찾아줘", {"skills": ["SQL"]})
+            self.assertEqual(reply["answer"], "검색 결과")
+            self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "")
+        self.jobs.get_job_details.assert_not_called()
+
+    def test_search_without_fit_evidence_does_not_rank_even_if_model_requests_it(self):
+        from agent.dialog import Dialog
+        for profile in ({}, {"career": "신입", "major": "컴퓨터공학", "skills": [" "]},
+                        {"certificates": [""], "projects": ["  "]}):
+            with self.subTest(profile=profile):
+                d = Dialog(chat, None, None)
+                d.profile.update(profile)
+                self.tool("search_jobs", use_profile=True, top_k=3,
+                          filters={"role": "백엔드", "career": "신입", "location": "서울경기권"})
+                reply = d.ask("서울경기권 백엔드 신입 공고 3개 찾아줘")["reply"]
+                self.assertEqual(reply["status"], "ok")
+                self.assertNotIn("0%", reply["answer"])
+                self.assertEqual(d.jobs, [SOURCE])
+                args = self.jobs.search_jobs.call_args.kwargs
+                self.assertEqual(args["top_k"], 3)
+                self.assertNotIn("include_reserve", args)
+                self.assertEqual(args["filters"]["location"], "서울경기권")
+                self.tool("search_jobs", mode="within_results", certificates=["정보처리기사"],
+                          requirement_type="preferred")
+                followup = d.ask("그중 정보처리기사 우대만")["reply"]
+                self.assertEqual(self.jobs.search_jobs.call_args.kwargs["within_ids"], [42])
+                self.assertNotIn("0%", followup["answer"])
+                self.assertNotIn("정보처리기사", d.profile["certificates"])
+        self.jobs.get_job_details.assert_not_called()
 
     def test_combined_intro_and_search(self):
         profile = {}

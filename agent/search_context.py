@@ -40,6 +40,15 @@ def check_search_request(args, message):
     if count and 1 <= int(count[1]) <= 20:
         args["top_k"] = int(count[1])
 
+    # '신입 공고'처럼 한 전형을 명시했는데 모델이 필터를 빠뜨린 경우만 보완한다.
+    track = re.search(r"(신입|경력)(?:직)?\s*(?:채용\s*)?공고", message)
+    if (track and len(set(re.findall("신입|경력", message))) == 1
+            and not re.search("무관|제외|빼고|말고|해제|풀어|아닌", message)
+            and "career" not in args.get("clear", [])):
+        filters = args.setdefault("filters", {})
+        if "experience_years" not in filters:
+            filters.setdefault("career", track[1])
+
     changes = args.get("profile_update", {})
     if not changes.get("projects"):
         # 완료한 작업을 기술명 하나로만 축약한 경우, 자기소개 문장만 보존한다.

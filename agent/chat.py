@@ -6,7 +6,7 @@ import re
 from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import ModelReplyError, explain_jobs, get_client, select_tool
-from agent.profile import describe_search, personalized_search, remember, search_profile
+from agent.profile import FIT_GUIDE, describe_search, has_fit_evidence, personalized_search, remember, search_profile
 from agent.search_context import check_search_request, merge_search, previous_search, search_snapshot
 
 
@@ -16,8 +16,27 @@ PERSONAL_REQUEST = re.compile(
     r"(?:나한테|저한테|내게|저에게|나에게|내(?:스펙|조건|프로필|역량))"
     r".{0,20}(?:맞는|적합한|어울리는|맞춰|기반으로).{0,12}(?:공고|채용|일자리|포지션).{0,10}(?:추천|찾아|보여|검색)"
 )
+SAVE_ONLY = re.compile(r"(?:저장|기록|수정|등록)만(?!하지|말고|해두지)")
+INTRO = re.compile(
+    r"스택은|사용가능|사용할줄|할줄알|보유(?:중|했|하고)|전공이|경력\d+(?:\.\d+)?년(?:차|이|입)"
+    r"|프로젝트.{0,40}(?:수행|구현|진행|개발|완료)했"
+)
+JOB_REQUEST = re.compile(
+    r"(?:공고|일자리|채용정보|포지션)(?:를|을)?(?:\d{1,2}(?:개|건|곳))?(?:만|좀)?"
+    r"(?:찾아|보여|추천해?|검색해?)(?:줘|주세요|줄래|부탁해)?[요.!?~]*$"
+)
 
 PERSONAL_WINDOW = 20
+
+
+def _personal_request(text, job_id):
+    """자기소개에 구직 요청이 이어지면 처음부터 직무와 프로필을 함께 받는 검색 도구를 쓴다."""
+    if SAVE_ONLY.search(text) or re.search(r"추천(?:은|을)?(?:하지|해주지|말|필요없)", text):
+        return False
+    if PERSONAL_REQUEST.search(text) or (INTRO.search(text) and JOB_REQUEST.search(text)):
+        return True
+    return (job_id is None and bool(re.search(r"포트폴리오|포폴|이력서", text))
+            and not re.search(r"작성법|피드백|첨삭|어떻게|[?]", text))
 
 
 def _score_candidates(hits, profile):
@@ -240,14 +259,18 @@ def _search(args, message, profile, *, personal, study):
     profile.pop("_learning", None)
 
     # 검색 범위와 화면에 표시할 개수를 분리한다. 후속 검색에는 요청 개수만 보존한다.
-    lookup = dict(args, top_k=PERSONAL_WINDOW, include_reserve=True) if personal else args
+    rank_by_fit = personal and has_fit_evidence(profile)
+    lookup = dict(args, top_k=PERSONAL_WINDOW, include_reserve=True) if rank_by_fit else args
     reply = _execute("search_jobs", lookup, profile, None)
-    if personal and reply["sources"]:
+    if rank_by_fit and reply["sources"]:
         scoring = dict(profile)
         if args.get("filters", {}).get("career"):
             scoring["career"] = args["filters"]["career"]
         role = args.get("filters", {}).get("role") or args.get("query", "")
         reply = _recommend(reply["sources"], scoring, args.get("top_k", 5), role)
+    if personal and reply["sources"]:
+        if not rank_by_fit:
+            reply["answer"] += " " + FIT_GUIDE
         scope = describe_search(args)
         if scope:
             reply["answer"] += "\n\n" + scope
@@ -268,6 +291,14 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         return make_reply("ok", call)
 
     name, args = call.name, call.args
+    if name in ("save_profile", "search_jobs") and SAVE_ONLY.search("".join(message.split())):
+        # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
+        changes = args if name == "save_profile" else args.get("profile_update", {})
+        profile.pop("_asking_interest", None)
+        if not changes:
+            return make_reply("ok", "프로필에 저장할 내용을 알려 주세요.")
+        remember(profile, changes, message)
+        return make_reply("ok", "이 대화의 프로필에 반영했어요.")
     if delegate_actions and name in ("analyze_skills", "build_roadmap"):
         return dict(make_reply("ok", ""), action="analyze" if name == "analyze_skills" else "roadmap")
     if name == "find_references":
@@ -322,10 +353,7 @@ def chat(message: str, profile: dict, posting_job_id: int | None = None, *, dele
         study = posting_job_id is None and learning.wants_study(compact, profile)
         if posting_job_id is None and not study and learning.wants_goal(compact, profile, wish):
             return learning.ask_goal(profile)
-        portfolio = posting_job_id is None and re.search(r"포트폴리오|포폴|이력서", compact) and not re.search(
-            r"저장만|기록만|수정만|추천(?:은|을)?(?:하지|말|필요없)|작성법|피드백|첨삭|어떻게|[?]", compact
-        )
-        personal = wish or study or bool(PERSONAL_REQUEST.search(compact)) or bool(portfolio)
+        personal = wish or study or _personal_request(compact, posting_job_id)
         if wish:
             criteria = personalized_search({}, profile)
             if not criteria["query"] and not criteria["filters"]:

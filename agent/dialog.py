@@ -5,23 +5,29 @@
 import re
 from copy import deepcopy
 
+from agent.profile import FIT_GUIDE, has_fit_evidence
+
 
 EMPTY_PROFILE = dict(major=None, gpa=None, gpa_scale=None, career=None, experience_years=None,
                      skills=[], certificates=[], projects=[], preferences={})
 ORDER = {"첫": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
+NUMBER = re.compile(r"(?<!\d)(-?\d+)\s*번(?:\s*째)?|(?<![가-힣])(첫|두|세|네|다섯)\s*번째")
+JOB_REQUEST = re.compile(
+    r"(?:이랑|하고|에서|으로|의|에|은|는|과|와|이|가|을|를|도|로)?\s*"
+    r"(?:공고|회사|기업|포지션|직무|지원|분석|로드맵|준비|조건|요건|우대|필수|적합|상세|비교|선택|바꿔|변경"
+    r"|(?:내|제)\s*(?:스펙|프로필|역량)|(?:뭘|무엇을|어떻게)\s*준비)"
+)
 
 
 def picked_number(message):
-    """번호만 답하거나 공고를 지칭할 때만 선택한다. 'SQL 3번 틀렸어'는 횟수다."""
-    short = re.fullmatch(r"\s*(-?\d+)\s*번(?:이요|요|으로)?[.!?]?\s*", message)
-    if short:
-        return int(short[1])
-    found = re.search(
-        r"(첫|두|세|네|다섯)\s*번째|(?<!\d)(-?\d+)\s*번\s*"
-        r"(?:째|공고|지원|분석|로드맵|준비|조건|선택|으로\s*(?:바꿔|변경))", message)
-    if not found:
-        return None
-    return ORDER[found[1]] if found[1] else int(found[2])
+    """번호만 답하거나 번호 뒤에 공고 관련 표현이 올 때만 선택한다."""
+    message = message.strip()
+    for found in NUMBER.finditer(message):
+        tail = message[found.end():].lstrip()
+        short = found.start() == 0 and re.fullmatch(r"(?:이요|요|으로|은|는)?[.!?]?", tail)
+        if short or JOB_REQUEST.match(tail):
+            return int(found[1]) if found[1] else ORDER[found[2]]
+    return None
 
 
 def notice(answer, status="no_data"):
@@ -105,7 +111,15 @@ class Dialog:
             if analysis["answer"] == ASK_CAREER:
                 # 대화 기록을 다시 열어도 공고 번호와 함께 요청을 복원한다.
                 turn["awaiting_career"] = action
-        if action == "analyze" or analysis["status"] != "ok" or not analysis["checks"]:
+        if analysis["status"] != "ok" or not analysis["checks"]:
+            return reply
+        if action == "analyze":
+            # 화면에는 근거가 있을 때만 점수를 표시한다. 요건별 판정과 로드맵용 분석은 그대로 둔다.
+            if (analysis.get("fit") and not has_fit_evidence(profile)
+                    and not profile.get("_learning", {}).get("answers")):
+                job = reply["sources"][0]
+                title = " · ".join(s for s in (job.get("company"), job["role"]) if s)
+                reply["answer"] = f"{title}\n\n{FIT_GUIDE}"
             return reply
         turn["analysis"] = analysis
         plan = self.roadmap(analysis, {k: v for k, v in profile.items() if not k.startswith("_")})
