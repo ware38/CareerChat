@@ -11,4 +11,11 @@ if str(ROOT) not in sys.path:
 from frontend.chat import main
 
 st.set_page_config(page_title="CareerChat", page_icon="💬")
+st.html("""
+<style>
+[data-testid="stAppDeployButton"], [data-testid="stMainMenu"], #MainMenu {
+    display: none !important;
+}
+</style>
+""")
 main()
