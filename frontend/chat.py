@@ -147,11 +147,11 @@ def main():
         st.session_state.common_dialog = Dialog(chat, analyze, build_roadmap)
         st.session_state.real_backend, st.session_state.form_version = real, 0
     dialog = st.session_state.common_dialog
+    new_chat = st.sidebar.empty()
     history.sync(dialog)
 
-    title, button = st.columns([4, 1], vertical_alignment="center")
-    title.title("CareerChat")
-    if button.button("새 대화", width="stretch"):
+    st.title("CareerChat")
+    if new_chat.button("새 대화", icon=":material/add:", width="stretch"):
         history.switch(dialog)
     profile_form(dialog)
     history.history_list(dialog)
