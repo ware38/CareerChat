@@ -1,18 +1,8 @@
 """공통 검색 조건, 임베딩 검색어, 포지션별 유사도 순위."""
-import json
 import re
 from rag.regions import matches
-from database.connection import DEMO_DB
 from rag.occupations import role_match, role_category
 from rag.chat.intent import role_key
-
-
-def presets():
-    path = DEMO_DB.with_name("vectors.json")
-    if not path.is_file():
-        return {}
-    cache = json.loads(path.read_text(encoding="utf-8"))
-    return {text: (cache["model"], vec) for text, vec in cache["questions"].items()}
 
 
 # 팀 API의 필드명과 채팅 Tool의 필드명을 한 곳에서 변환한다.
