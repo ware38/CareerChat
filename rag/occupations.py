@@ -48,36 +48,57 @@ def role_match(query, title, normalize):
 
 
 DB_ROLE = re.compile(
-    r"(?<![a-z])(?:dba(?![a-z])|(?:db|데이터베이스|database)[ -]*(?:엔지니어|관리자|engineer|administrator))", re.I)
+    r"(?<![a-z0-9])(?:dba(?![a-z0-9])|(?:db|데이터\s*베이스|database)[ -]*(?:엔지니어|관리자|engineer|administrator)(?![a-z]))", re.I)
 
 
 ROLE_PATTERNS = {
-    "data_engineering": r"데이터\s*엔지니어|data\s*engineer|빅데이터\s*개발",
+    "data_engineering": r"데이터\s*(?:엔지니어|플랫폼\s*개발)|data\s*engineer|빅데이터\s*개발",
     "data_science": r"데이터\s*사이언|data\s*scientist",
     "data_analysis": r"데이터\s*분석|data\s*analyst",
     "fullstack": r"풀\s*스택|full[ -]?stack",
     "backend": r"백[엔앤]드|back[ -]?end|서버\s*개발",
-    "frontend": r"프[론런]트엔드|front[ -]?end",
-    "security": SPECIALTIES["보안 엔지니어"] + r"|정보\s*보안|보안\s*(?:시스템|솔루션|운영)|모의해킹",
+    "frontend": r"프[론런]트\s*(?:엔드|엔지니어)|front[ -]?end|웹\s*퍼블리",
+    "security": SPECIALTIES["보안 엔지니어"] + (
+        r"|정보\s*(?:보안|보호)|보안\s*(?:시스템|솔루션|운영|컨설팅)|모의해킹|취약점\s*(?:분석|진단)"),
+    "mlops": r"(?<![a-z])mlops(?![a-z])",
     "devops": r"\bdevops\b|데브옵스",
-    "network": r"네트워크\s*(?:관제|엔지니어|운영)|^네트워크$|network\s*engineer",
-    "systems": r"시스템\s*엔지니어|systems?\s*engineer",
-    "qa": r"\bqa\b|테스터|품질\s*테스트|테스트\s*자동화",
+    "network": r"네트워크\s*(?:상주\s*)?(?:관제|엔지니어|운영|관리자)|^네트워크$|network\s*engineer",
+    "systems": r"시스템\s*엔지니어|systems?\s*engineer|서버\s*(?:op\b|인프라.*운영)",
+    "qa": r"(?<![a-z])qa(?![a-z])|테스터|품질\s*테스트|테스트\s*자동화|sw\s*품질",
     "embedded": r"펌웨어|임베디드|embedded|firmware",
-    "machine_learning": r"머신러닝|딥러닝|machine\s*learning|(?:ai|ml)\s*(?:엔지니어|engineer|개발)",
-    "cloud": SPECIALTIES["클라우드 엔지니어"],
+    "machine_learning": r"머신러닝|딥러닝|컴퓨터\s*비전|machine\s*learning|(?<![a-z])(?:ai|ml|llm)\s*(?:엔지니어|engineer|개발|연구)",
+    "cloud": SPECIALTIES["클라우드 엔지니어"] + r"|클라우드\s*(?:sa\b|아키텍트|플랫폼\s*개발)",
     "mobile": r"모바일\s*개발|android|안드로이드|(?<![a-z])ios(?![a-z])",
-    "web": r"웹\s*개발|web\s*developer",
-    "software": r"개발자|프로그래머|software\s*engineer|(?:소프트웨어|솔루션|java|s/?w)\s*개발",
+    "web": r"(?:웹|web)\s*(?:개발|프로그래머|developer)",
+    "hardware": r"(?:하드웨어|(?<![a-z])h/?w)\s*(?:설계|개발|엔지니어)|회로\s*설계",
+    "mechanical_design": r"(?:기계|기구물?)\s*설계",
+    "software": r"개발자|프로그래머|software\s*engineer|(?:소프트웨어|(?<![a-z])s/?w)\s*(?:개발|엔지니어|설계)"
+                r"|(?:솔루션|java|클라이언트|서비스|시스템)\s*(?:운영\s*[/및]\s*)?개발",
+    "it_support": r"전산\s*(?:장비\s*)?(?:유지보수|관리|운영|팀)|it\s*서비스\s*지원|솔루션\s*엔지니어",
+    "product_planning": r"(?:플랫폼|서비스|제품)\s*기획",
+}
+
+
+SUPPORT_ROLES = {
+    "사무지원": r"사무\s*(?:보조|직)|일반\s*사무|연구\s*행정|(?:임원\s*)?비서$",
+    "고객지원": r"고객\s*(?:상담|지원)|전화\s*상담",
+    "시설관리": r"시설물?\s*관리|시설팀",
+    "시설보안": r"경비\s*(?:보안|원|직)|건물\s*보안원|보안사원",
+    "물류": r"지게차\s*운전|창고\s*관리",
 }
 
 
 def role_category(title):
     """원 직무명은 보존하고 확실히 구분되는 것만 분류한다."""
     title = title or ""
+    # 판매하는 제품의 영역을 채용 직무와 혼동하지 않는다.
+    if "영업" in title and business_role(title) == "영업":
+        return "영업"
     if DB_ROLE.search(title):
         return "database_admin"
     for category, pattern in ROLE_PATTERNS.items():
         if re.search(pattern, title, re.I):
             return category
-    return business_role(title) or "unclassified"
+    # 기존 업무별 분류가 구체적인 경우 일반적인 지원 직군보다 우선한다.
+    return business_role(title) or next(
+        (role for role, pattern in SUPPORT_ROLES.items() if re.search(pattern, title)), "unclassified")

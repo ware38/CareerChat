@@ -5,12 +5,27 @@ from functools import lru_cache
 
 from rag.competencies import codes
 
-ENGINES = {"mysql", "postgresql", "mariadb", "oracle"}
+ENGINES = {"mysql", "postgresql", "mariadb", "oracle", "mssql"}
+CLOUDS = {"aws", "azure", "gcp"}
+# 슬래시가 같은 종류의 도구 사이에 있을 때에만 선택 조건으로 추정한다.
+ALTERNATIVES = (ENGINES, CLOUDS, {"java", "kotlin", "python", "javascript", "typescript", "c", "cpp", "csharp", "swift"},
+                {"react", "vue", "next_js"}, {"linux", "windows"})
 # 제품명과 일반 DB, 작업 태그를 중복 집계하지 않는다.
 NORMALIZE = (
-    (r"자바\s*스크립트", "javascript"),
+    # 자격증 취득과 실무 수행은 따로 채점한다.
+    (r"빅데이터\s*분석\s*기사|sql[dp]\s*\(\s*sql\s*(?:개발자|전문가)\s*\)", "자격증"),
+    (r"자바\s*스크립트|(?<![a-z0-9])java\s*sc\s*ript(?![a-z0-9])", "javascript"),
+    (r"(?<![a-z0-9])(?:ms\s*sql|sql[ -]?server)(?![a-z0-9])", "mssql"),
+    (r"(?<![a-z0-9])(my|no|postgre)\s+sql(?![a-z0-9])", r"\1sql"),
+    (r"(?<![a-z0-9])maria\s+db(?![a-z0-9])", "mariadb"),
+    (r"(?<![a-z0-9])rest(?:ful)?\s*api(?![a-z0-9])", "api"),
+    (r"(?<![a-z0-9])nodejs(?![a-z0-9])", "node.js"),
+    (r"(?<![a-z0-9])html5(?![a-z0-9])", "html"),
+    (r"(?<![a-z0-9])css3(?![a-z0-9])", "css"),
+    (r"데이터\s*(분석|모델링|전처리|시각화|수집|마트|아키텍처|파이프라인)", r"데이터 \1"),
+    (r"(?<![a-z0-9])db\s*손해보험", "손해보험"),
     (r"스프링\s*부트|(?<![a-z])springboot(?![a-z])", "spring boot"),
-    (r"(?<![a-z])(?:dbms|database)(?![a-z])", "db"),
+    (r"(?<![a-z])(?:dbms|rdb|database)(?![a-z])", "db"),
     (r"데이터\s*베이스", "db"),
     (r"(?<![a-z])(?:migration|migrate)(?![a-z])|마이그레이션", "이관"),
     (r"백\s*업|(?<![a-z])backup(?![a-z])", "백업"),
@@ -18,9 +33,14 @@ NORMALIZE = (
     (r"최적화|튜닝|성능\s*개선", "튜닝"),
     (r"버전[을를]?\s*관리", "관리"),
 )
+# 통계용 태그와 별도로 공고와 이력 비교에 쓰는 기술명이다.
+TOOLS = re.compile(
+    r"(?<![a-z0-9])(?:mssql|windows|ios|android|swift|unity|pytorch|spark|airflow|"
+    r"next\.js|three\.js|webgl|html|css|websocket|graphql|pandas|waf|ips|splunk)(?![a-z0-9])")
 WORK = re.compile(r"설계|구축|구성|개발|구현|작성|추출|가공|정리|분석|시각화|배포|운영|관리|제작|"
                   r"연동|처리|모니터링|튜닝|이관|백업|복구|보안|자동화|수집|테스트")
 USAGE = re.compile(r"사용|활용|이용|적용|실습|수행|경험|쿼리|다뤄|다루|해봤")
+TOGETHER = re.compile(r"\s*(?:및|그리고|(?:와|과)\s+|\s+and\s+)\s*")
 CHOICE = re.compile(r"또는|혹은|중\s*(?:하나|[1한])|택\s*1|\bor\b", re.I)
 
 
@@ -39,14 +59,16 @@ def requirement(text):
     return parse(text)
 
 
-def parse(text):
-    text = " ".join(text.casefold().split())
-    for pattern, replacement in NORMALIZE:
-        text = re.sub(pattern, replacement, text)
+def _skills(text):
     skills = set(codes(text)) - {"db_design", "db_build"}
+    skills.update(m[0].replace(".", "_") for m in TOOLS.finditer(text))
+    if "데이터 파이프라인" in text:
+        skills.add("data_pipeline")
+    if re.search(r"(?<![a-z0-9-])c(?![a-z0-9+#])\s*(?:언어|/\s*c\+\+|개발|활용|사용|프로그래밍)", text) or text == "c":
+        skills.add("c")
     if skills & ENGINES:
         skills.discard("db")
-    if skills & {"aws", "azure", "gcp"}:
+    if skills & CLOUDS:
         skills.discard("cloud")
     # 분석/수집은 구체적인 도구와 함께 나오면 그 도구로 하는 작업이다.
     if re.search(r"(?<![a-z0-9])sql(?![a-z0-9])", text):
@@ -54,25 +76,53 @@ def parse(text):
         skills.discard("tuning")
     if skills & {"sql", "python", "excel", "tableau"}:
         skills -= {"analysis", "visualization", "data_collection", "data_preprocessing"}
+    return skills
+
+
+def _relation(text, skills):
+    """여러 기술과 작업의 관계를 AND/OR 한 묶음으로 나타낼 수 없으면 검수한다."""
+    if len(skills) < 2:
+        return "AND", False
+    if "/" in text:
+        # 개발/운영 등 작업 사이의 슬래시는 선택 조건으로 바꾸지 않는다.
+        def separate(match):
+            if _skills(match[1]) and _skills(match[2]):
+                return match[1] + " 또는 "
+            return match[0]
+
+        expanded = re.sub(r"([^\s/]+)\s*/\s*(?=([^\s/]+))", separate, text)
+        if expanded != text and not any(skills <= group for group in ALTERNATIVES):
+            # Java/Spring은 둘 다 요구하며 다른 대안까지 섞인 경우 검수한다.
+            return "AND", bool(CHOICE.search(text))
+        text = expanded
+    if not CHOICE.search(text):
+        return "AND", False
+    # 'Java 및 Python 또는 Kotlin'은 보류. 'MySQL 또는 PostgreSQL 운영 및 관리'는 단순 선택.
+    mixed = sum(bool(_skills(part)) for part in TOGETHER.split(text)) > 1
+    separate_actions = any(WORK.search(part) for part in CHOICE.split(text)[:-1])
+    branches = re.split(r"또는|혹은|\bor\b", text)
+    compound = len(branches) > 1 and any(len(_skills(part) & skills) > 1 for part in branches)
+    return "OR", mixed or separate_actions or compound
+
+
+def parse(text):
+    text = " ".join(text.casefold().split())
+    for pattern, replacement in NORMALIZE:
+        text = re.sub(pattern, replacement, text)
+    skills = _skills(text)
     actions = set(WORK.findall(text))
     if "개발" in actions or "구현" in actions:
         actions -= {"구현"}
         actions.add("개발")
-    # 기술 선택지의 슬래시만 OR로 해석한다. CI/CD, 개발/운영 등은 그대로 둔다.
-    if "/" in text:
-        text = re.sub(r"(\S+)\s*/\s*(\S+)",
-                      lambda m: f"{m[1]} 또는 {m[2]}" if codes(m[1]) and codes(m[2]) else m[0], text)
-    choice = len(skills) > 1 and CHOICE.search(text)
-    review = bool(choice and (re.search(r"및|그리고|(?:와|과)\s", text) or
-                              any(WORK.search(part) for part in CHOICE.split(text)[:-1])))
+    operator, review = _relation(text, skills)
     level = "practice" if actions or re.search(r"실무|프로젝트|경험|인턴", text) else (
         "use" if USAGE.search(text) else "knowledge")
-    return Requirement(frozenset(skills), frozenset(actions), "OR" if choice else "AND", level, review)
+    return Requirement(frozenset(skills), frozenset(actions), operator, level, review)
 
 
 def matches(need, actual, entry):
     """한 작업 절의 기술과 수행 내용을 함께 검사한다."""
-    if not need.skills or need.review:
+    if not need.skills or need.review or actual.operator == "OR":
         return False
     held = set(actual.skills)
     if held & ENGINES:
