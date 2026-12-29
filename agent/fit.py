@@ -1,0 +1,170 @@
+"""필수 역량별 준비도. 원문 기반 v3 자격 판정과 분리해서 계산한다."""
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Competency:
+    name: str
+    points: int | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class JobFit:
+    items: list[Competency]
+
+    @property
+    def rate(self) -> float | None:
+        scores = [item.points for item in self.items if item.points is not None]
+        return sum(scores) / (100 * len(scores)) if scores else None
+
+    def summary(self):
+        rate = self.rate
+        if not self.items:
+            return "직무적합도 산정 보류 · 필수 요건에서 평가할 역량을 찾지 못했습니다."
+        count = sum(item.points is not None for item in self.items)
+        score = "산정 보류" if rate is None else f"{round(rate * 100, 1):g}%"
+        prefix = "잠정 " if rate is not None and count < len(self.items) else ""
+        return (f"{prefix}직무적합도 {score} · 필수 역량 {len(self.items)}개 중 {count}개 평가, "
+                f"확인 필요 {len(self.items) - count}건")
+
+
+# 지원 자격은 checks에서 별도로 판정한다. 프로젝트로 학력이나 경력 연수를 대체하지 않는다.
+ELIGIBILITY = re.compile(
+    r"학력|대졸|졸업|전공|학위|재학|지원\s*자격\s*제한|결격|출장|신원|병역|국적|운전면허|"
+    r"근무\s*가능|입사\s*가능|제출|어학\s*점수|경력\s*[:：]?\s*(?:신입|경력|무관|무경험)|"
+    r"\d+\s*(?:년|개월)\s*(?:이상|이하|미만|초과|[↑↓~])|^\s*경력\s*[:：]|"
+    r"경력.{0,20}\d+\s*년|\d+\s*년.{0,15}경력|신입\s*[·/]\s*경력|신입\s*전형|졸업|병역"
+)
+FRAGMENT = re.compile(r"(?:기본|기초|관련|전문)?\s*(?:지식|경험|역량|이해도?)\s*(?:보유|필수|우대|필요)?[.]?")
+TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|학습|수업|업무\s*보조|참여|참관")
+ACTION = re.compile(r"구현|개발|설계|구축|작성|분석|배포|운영|관리|제작|실습|수행|사용|활용|구성|적용|연동|처리")
+ABSENT = re.compile(r"(?:경험|학습|수강|사용|활용|해\s*본\s*적)\s*(?:이|은|도)?\s*(?:없|전무)|안\s*해봤")
+UNCERTAIN = re.compile(r"예정|계획|희망|하고\s*싶|목표|관심|준비\s*중|못했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|없|팀원만|타인")
+
+
+def _clean(text):
+    return " ".join(text.casefold().split()).lstrip("ㆍ•* -").rstrip(".")
+
+
+def _has(text, keyword):
+    # JavaScript를 Java로, GitHub 주소를 Git 실습으로 세지 않는다.
+    return bool(re.search(r"(?<![a-z0-9])" + re.escape(keyword) + r"(?![a-z0-9+#])", text))
+
+
+def _subject(text):
+    """기술·작업명과 요구 동작을 분리한다. 표시용 원문은 바꾸지 않는다."""
+    text = re.sub(r"\s*(?:필수|우대)$", "", text)
+    text = re.sub(r"\s*(?:경험자?|보유자?|가능자?|역량|능력|기본\s*지식|기초\s*지식)$", "", text).strip()
+    text = re.sub(r"\s*(?:기본\s*지식|기초\s*지식|\bos)$", "", text)
+    text = re.sub(r"버전\s*관리\s*(?:사용|활용)?", "관리", text)
+    found = ACTION.search(text)
+    topic = text[:found.start()] if found else text
+    topic = re.sub(r"\s*(?:기반|관련|환경|프로젝트|실무|버전|버젼|을|를|를 이용한|을 이용한)$", "", topic.strip())
+    return topic.strip(), ACTION.findall(text)
+
+
+def _tasks(projects):
+    # 다른 기술로 한 작업이나 앞뒤 절의 부정 표현을 섞지 않는다.
+    for project in projects:
+        # "직접 설계하고 개발"은 같은 작업이다. 기술명으로 시작하는 다음 절만 분리한다.
+        boundary = r"(?:하고|한 뒤|했고)\s+(?=[a-z가-힣])"
+        for clause in re.split(r"[;\n]|" + boundary + r"(?!개발|구현|운영|구성|관리|배포|테스트)", project.casefold()):
+            clause = _clean(clause)
+            if clause:
+                yield clause
+
+
+NO_INTERNSHIP = re.compile(
+    r"인턴(?:십)?(?:\s*(?:근무|활동|경험|이력|한\s*적|경력))?(?:은|는|을|를|이|도)?\s*"
+    r"(?:없|전무|미경험|안\s*(?:했|해|함)|하지\s*않|못\s*했)|인턴\s*미경험"
+)
+DELIVERABLE = re.compile(
+    r"구현|구축|제작|배포|작성|완성|출시|제출|납품|수상|"
+    r"결과물\s*(?:있|보유)|산출물\s*(?:있|보유)|(?:모듈|서비스|서버|앱|기능|api)\s*(?:을|를)?\s*개발"
+)
+
+
+def _internship(entry):
+    """근무 기간 대신 지원자가 밝힌 결과물로 실습 참여와 직접 수행을 구별한다."""
+    if NO_INTERNSHIP.search(entry):
+        return 0, "관련 인턴 경험 없음 명시"
+    if re.search(r"인턴(?:십)?(?:으로|에|을|은|는)?\s*(?:지원|희망|준비|예정|계획|모집|할\s*예정|탈락|모르겠)", entry):
+        return None, "인턴 수행 여부 확인 필요"
+    if (DELIVERABLE.search(entry) and not UNCERTAIN.search(entry)
+            and not re.search(r"보조|참관|팀원만|타인|결과물만\s*열람", entry)):
+        return 100, "관련 인턴 결과물"
+    return 50, "관련 인턴 참여 · 결과물 미확인"
+
+
+def _points(text, projects, certificates):
+    topic, actions = _subject(text)
+    if not topic:
+        return None, "역량명 확인 필요"
+    if "자격증" in text:
+        title = re.split(r"\s+등\s+|자격증", text)[0].replace(" ", "")
+        if title and title in certificates:
+            return 100, "해당 자격증 보유"
+        return None, "해당 자격증 보유 확인 필요"
+    best = (None, "수강 또는 직접 수행 근거 필요")
+    for entry in projects:
+        if not _has(entry, topic):
+            continue
+        if "인턴" in entry:
+            points, reason = _internship(entry)
+            if points is None:
+                continue
+            if points == 100 and actions and not all(verb in entry for verb in actions):
+                points, reason = 50, "인턴 참여 · 요구 작업 일부 확인 필요"
+            if points == 100:
+                return points, reason
+            if best[0] is None or points > best[0]:
+                best = (points, reason)
+            continue
+        if re.search(r"희망|예정|계획|미수료|수강하지|수강한 적 없|수료하지|해보고 싶|수강 안|수강 못|실습을? 안", entry):
+            continue
+        if ABSENT.search(entry) and not TRAINING.search(entry):
+            if best[0] is None:
+                best = (0, "경험 없음 명시")
+            continue
+        training = TRAINING.search(entry)
+        if training and re.search(r"경험.{0,3}없|직접.{0,12}(?:못했|하지\s*않)", entry):
+            best = (50, "관련 교육·업무 참여")
+            continue
+        if UNCERTAIN.search(entry):
+            continue
+        if training and not re.search(r"직접|본인|담당|결과물", entry):
+            best = (50, "관련 교육·업무 참여")
+            continue
+        if re.search(r"참관|회의|보조|구경|강의만|참여만", entry):
+            continue
+        if actions == ["활용"] and re.search(r"설계|구축|개발|쿼리|사용|활용|운영", entry):
+            return 100, "도구를 활용한 실습·업무"
+        if not all(verb in entry for verb in actions):
+            continue
+        if ACTION.search(entry) or "경험" in entry:
+            return 100, "직접 수행 경험"
+    return best
+
+
+def assess_fit(checks, profile):
+    """필수 역량 한 항목당 최대 100점. 근거가 없는 항목은 평균에서 빼고 따로 표시한다."""
+    projects = list(_tasks(profile.get("projects", [])))
+    projects.extend(_clean(v) for v in profile.get("skills", [])
+                    if TRAINING.search(v) or ABSENT.search(v) or "인턴" in v)
+    certificates = {"".join(v.casefold().split()) for v in profile.get("certificates", [])}
+    items = []
+    for check in checks:
+        if check["kind"] != "required":
+            continue
+        text = _clean(check["evidence"])
+        if not text or ELIGIBILITY.search(text) or FRAGMENT.fullmatch(text):
+            continue
+        points, reason = _points(text, projects, certificates)
+        if points is None and check["result"] == "met" and "인턴" in text:
+            points, reason = 50, "인턴 참여 확인 · 결과물 확인 필요"
+        elif points is None and check["result"] == "met" and re.search(r"경험|프로젝트|자격증", text):
+            points, reason = 100, "해당 요건 충족 확인"
+        items.append(Competency(check["name"], points, reason))
+    return JobFit(items)

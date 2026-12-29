@@ -36,7 +36,10 @@ class ProfileUpdate(Arguments):
     major: str | None = None
     skills: list[str] | None = None
     certificates: list[str] | None = None
-    projects: list[str] | None = None
+    projects: list[str] | None = Field(default=None, description=(
+        "본인이 말한 프로젝트·인턴 업무, 실습 결과물, 수강·부트캠프·참여 경험을 근거 문장으로 기록. "
+        "인턴은 관련 기술·실제 결과물·경험 없음을 명시한 대로 보존한다. 보유 기술만 보고 경험을 만들지 않는다."
+    ))
     required_filters: Filters | None = Field(default=None, description="반드시 지켜야 한다고 밝힌 근무 조건")
     preferences: Filters | None = Field(default=None, description="희망 직무나 선호 조건. 필수가 아닌 조건")
 
@@ -60,7 +63,7 @@ TOOLS = {
     "search_jobs": ("조건에 맞는 채용공고를 검색하거나 추천한다.", Search),
     "get_job_detail": ("선택한 직무의 공고 내용이나 필수·우대 요건을 조회한다.", Arguments),
     "get_skill_stats": ("기술이나 자격증이 언급된 직무 수와 비율을 조회한다.", Statistics),
-    "analyze_skills": ("선택한 직무의 요건과 사용자의 역량을 비교한다.", Arguments),
+    "analyze_skills": ("선택한 직무의 요건과 사용자 역량을 비교해 직무적합도와 항목별 근거를 알려 준다.", Arguments),
     "build_roadmap": ("선택한 직무를 분석한 뒤 준비 순서와 자격증 일정을 안내한다.", Arguments),
 }
 

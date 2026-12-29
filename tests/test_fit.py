@@ -1,0 +1,91 @@
+"""직무적합도 규칙 검증. 실모델·팀 DB 접속 없이 실행한다."""
+import unittest
+from unittest.mock import patch
+
+from agent.analysis import analyze_skills
+from agent.fit import assess_fit
+
+
+def item(text, result="unknown", kind="required"):
+    return dict(kind=kind, name=text, evidence=text, result=result)
+
+
+class FitTest(unittest.TestCase):
+    def test_internship_needs_a_deliverable_for_full_credit(self):
+        for entry, points in [
+            ("Java 인턴 1개월", 50), ("Java 인턴 6개월", 50),
+            ("Java 인턴 개발 업무 담당", 50), ("Java 인턴 결과물 없음", 50),
+            ("Java 인턴 중 결제 모듈 구현", 100), ("Java 인턴 결과물 보유", 100),
+            ("Java 인턴 경험 없음", 0), ("Java 인턴 안 했어요", 0),
+            ("Java 인턴 지원 예정", None), ("Python 인턴 결과물 보유", None),
+        ]:
+            with self.subTest(entry=entry):
+                fit = assess_fit([item("Java 경험")], {"projects": [entry]})
+                self.assertEqual(fit.items[0].points, points)
+
+    def test_no_internship_does_not_erase_other_evidence(self):
+        for evidence, expected in [("SQL 강의 수강", 50), ("SQL로 매출 분석 수행", 100)]:
+            for projects in (["SQL 인턴 경험 없음", evidence], [evidence, "SQL 인턴 경험 없음"]):
+                self.assertEqual(assess_fit([item("SQL")], {"projects": projects}).items[0].points, expected)
+
+    def test_evidence_levels(self):
+        for description, expected in [
+            ("Java 경험 없음", 0), ("Java 전공 강의 수강", 50),
+            ("Java 부트캠프 수료", 50), ("Java 단기 인턴 업무 보조", 50),
+            ("Java 해커톤에서 직접 서버 구현", 100), ("인턴 1개월 Java 결제 모듈 구현", 100),
+            ("Java 팀 프로젝트", None), ("JavaScript 앱 개발", None),
+            ("Java 개발 예정", None), ("Java 강의 수강 예정", None),
+            ("Java로 만들지 않았어요", None), ("인턴 2개월", None),
+        ]:
+            with self.subTest(description=description):
+                fit = assess_fit([item("Java 경험")], {"projects": [description]})
+                self.assertEqual(fit.items[0].points, expected)
+
+    def test_confirmed_average_and_one_vote_per_competency(self):
+        checks = [item("SQL"), item("Git"), item("Java"), item("Linux"), item("Excel")]
+        profile = {"projects": ["SQL 강의 수강", "SQL 부트캠프 수료", "Git 활용 경험",
+                                "Java 사용 경험 없음", "Linux에서 배포"]}
+        fit = assess_fit(checks, profile)
+        self.assertEqual([s.points for s in fit.items], [50, 100, 0, 100, None])
+        self.assertEqual(fit.rate, 0.625)
+        self.assertIn("4개 평가", fit.summary())
+        self.assertIn("확인 필요 1건", fit.summary())
+        profile["projects"].append("SQL로 주문 테이블 생성 쿼리 작성")
+        self.assertEqual(assess_fit(checks, profile).rate, 0.75)
+
+    def test_eligibility_and_preferred_stay_out_of_average(self):
+        checks = [item("학력 : 대졸 이상", "met"), item("웹개발 경력 5년 이상", "met"),
+                  item("해외 출장 가능자", "unmet"), item("기본 지식 보유"),
+                  item("SQL", "met", "preferred")]
+        self.assertEqual(assess_fit(checks, {"projects": ["SQL 활용 경험"]}).items, [])
+
+    def test_silent_is_distinct_from_explicit_zero(self):
+        checks = [item("SQL 활용 경험")]
+        for profile in ({}, {"skills": ["SQL"]}, {"projects": ["SQL 프로젝트 이름"]}):
+            self.assertIsNone(assess_fit(checks, profile).rate)
+        self.assertEqual(assess_fit(checks, {"projects": ["SQL 경험 없음"]}).rate, 0)
+
+    def test_project_actions_stay_with_their_technology(self):
+        rows = [item(t) for t in ("PostgreSQL 활용 경험", "DB 설계 및 구성 경험",
+                                 "Web API 설계 및 개발 경험", "Git 버전관리 사용 경험", "Linux OS")]
+        profile = {"projects": ["PostgreSQL로 DB를 설계하고 Web API를 개발한 뒤 Git으로 버전을 관리하고 Linux에서 배포"]}
+        self.assertEqual([s.points for s in assess_fit(rows, profile).items], [100, None, None, 100, 100])
+
+    def test_certificate_is_specific_and_not_a_project(self):
+        cert = item("정보처리기사 자격증 보유")
+        skill = item("DB 설계 경험")
+        fit = assess_fit([cert, skill], {"certificates": ["정보처리 기사"]})
+        self.assertEqual([s.points for s in fit.items], [100, None])
+        self.assertIsNone(assess_fit([cert], {"certificates": ["SQLD"]}).rate)
+
+    def test_v3_learning_credit_does_not_change_eligibility(self):
+        evidence = "Java 프로젝트 경험"
+        req = dict(kind="required", name="Java", evidence=evidence, applies_to="공통", keywords=["Java"])
+        job = dict(role="개발", posting_job_id=350, requirements=[req])
+        with patch("agent.analysis.get_job_detail", return_value=job):
+            reply = analyze_skills(350, {"projects": ["Java 강의 수강"]})
+        self.assertEqual(set(reply), {"status", "answer", "sources", "checks", "stats"})
+        self.assertIsNone(reply["stats"])
+        self.assertEqual(reply["checks"], [item(evidence)])
+        self.assertIn("직무적합도 50%", reply["answer"])
+        self.assertIn("필수 요건 충족률 0%", reply["answer"])
