@@ -1256,6 +1256,104 @@ class ChatTest(unittest.TestCase):
                 chat(work + (". DBA 공고 찾아줘" if tool == "search_jobs" else "."), profile)
                 self.assertEqual(profile.get("projects"), [work])
 
+    def test_reanalysis_updates_selected_job_in_one_turn_and_preserves_duration(self):
+        from functools import partial
+        from agent.analysis import analyze_skills
+        from agent.dialog import Dialog
+
+        work = "Python 강의를 수강했고, Java와 Spring Boot로 주문 API를 직접 개발했어"
+        message = work + ". 내 프로필에 반영해서 이 공고 적합도를 다시 계산해줘."
+        years = "Kotlin 또는 Java 기반의 서비스 개발 경험이 3년 이상이신 분"
+        job = dict(SOURCE, role="백엔드", requirements=[
+            dict(kind="required", name=t, evidence=t, applies_to="신입")
+            for t in ("Python 개발 경험", "Java 개발 경험", "Spring Boot 개발 경험", years)])
+        self.jobs.get_job_detail.return_value = job
+        dialog = Dialog(partial(chat, delegate_actions=True), partial(analyze_skills, include_fit=True), Mock())
+        dialog.jobs, dialog.job_id, dialog.search_career = [SOURCE], 42, "신입"
+        for name, args in [
+            ("analyze_skills", {}),
+            ("analyze_skills", {"profile_update": {"skills": ["Java"], "projects": ["Java", work + "."]}}),
+            ("save_profile", {"projects": ["Java와 Spring Boot로 주문 API를 직접 개발했어"]}),
+            ("search_jobs", {"profile_update": {"skills": ["Java"]}}),
+        ]:
+            with self.subTest(tool=name, args=args):
+                self.tool(name, **args)
+                reply = dialog.ask(message)["reply"]
+                self.assertEqual(reply["status"], "ok")
+                self.assertIn("Python 개발 경험 · 50점", reply["answer"])
+                self.assertIn("Java 개발 경험 · 100점", reply["answer"])
+                self.assertIn("Spring Boot 개발 경험 · 100점", reply["answer"])
+                self.assertIn("역량 100점 · 수행 기간은 별도 확인", reply["answer"])
+                self.assertEqual(reply["checks"][-1]["result"], "unknown")
+                self.assertIsNone(dialog.profile["experience_years"])
+                self.assertEqual(dialog.profile["projects"], [work])
+                self.assertEqual(dialog.job_id, 42)
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(self.jobs.get_job_detail.call_count, 4)
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_reanalysis_validates_update_before_saving_or_looking_up_the_job(self):
+        for args in ({"profile_update": {"experience_years": -1}}, {"posting_job_id": 77}):
+            self.tool("analyze_skills", **args)
+            profile = {"skills": ["Python"]}
+            reply = chat("SQL로 매출을 분석했어. 다시 분석해줘.", profile, 42)
+            self.assertEqual(reply["status"], "error")
+            self.assertEqual(profile, {"skills": ["Python"]})
+        self.jobs.get_job_detail.assert_not_called()
+
+    def test_reanalysis_with_certificate_and_explicit_save_only(self):
+        profile = {"skills": ["Python"]}
+        self.tool("analyze_skills", profile_update={"certificates": ["SQLD"]})
+        result = chat("SQLD 취득했어. 이 공고 적합도 다시 계산해줘", profile, 42)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(profile, {"skills": ["Python"], "certificates": ["SQLD"]})
+        self.jobs.certificate_scores.assert_called_once_with(["SQLD"])
+        self.tool("analyze_skills", profile_update={"skills": ["Java"]})
+        chat("Java 쓸 수 있어. 분석하지 말고 저장만 해줘", profile, 42)
+        self.assertEqual(profile["skills"], ["Python", "Java"])
+        self.jobs.get_job_detail.assert_called_once_with(42)
+
+    def test_roadmap_uses_new_evidence_in_the_same_turn(self):
+        self.tool("build_roadmap", profile_update={"skills": ["SQL"]})
+        profile = {}
+        chat("SQL로 매출을 직접 분석했어. 이 공고 로드맵 다시 만들어줘.", profile, 42)
+        analysis, saved = self.roadmap.build_roadmap.call_args.args
+        self.assertEqual(saved["projects"], ["SQL로 매출을 직접 분석했어"])
+        self.assertEqual(saved["skills"], ["SQL"])
+        self.assertEqual(analysis["checks"][0]["result"], "met")
+        self.jobs.get_job_detail.assert_called_once_with(42)
+
+    def test_reanalysis_skips_hypothetical_work_and_does_not_guess_a_job(self):
+        for prefix in ("팀원이 Java 개발을 했어", "Java로 API를 구현하고 싶어", "공고에서 Java를 요구해"):
+            self.tool("analyze_skills")
+            profile = {}
+            chat(prefix + ". 이 공고 적합도 다시 계산해줘.", profile, 42)
+            self.assertFalse(profile)
+        self.tool("analyze_skills", profile_update={"skills": ["Java"]})
+        reply = chat("Java로 개발했어. 적합도 다시 계산해줘.", profile)
+        self.assertIn("골라", reply["answer"])
+        self.assertFalse(profile)
+
+    def test_reanalysis_recovers_separate_course_and_work_during_learning(self):
+        state = dict(stage="hours", job_id=42, answers=[], career=None)
+        profile = {"_learning": state}
+        self.tool("analyze_skills")
+        reply = chat("Python 강의를 수강했어. Java로 API를 개발했어, 이 공고 적합도 다시 계산해줘", profile, 42)
+        self.assertEqual(state["stage"], "done")
+        self.assertTrue(reply["checks"])
+        self.assertEqual(profile["projects"], ["Python 강의를 수강했어", "Java로 API를 개발했어"])
+
+    def test_reanalysis_keeps_course_credit_separate_from_work_in_the_same_sentence(self):
+        self.jobs.get_job_detail.return_value = dict(SOURCE, requirements=[
+            dict(kind="required", name=t, evidence=t, applies_to="공통")
+            for t in ("Python 개발 경험", "Java 개발 경험")])
+        for prefix in ("Python 강의를 수강한 후", "Python 강의를 듣고", "Python 강의만 들었고"):
+            with self.subTest(prefix=prefix):
+                self.tool("analyze_skills")
+                reply = chat(prefix + " Java로 API를 직접 개발했어. 다시 분석해줘.", {}, 42)
+                self.assertIn("Python 개발 경험 · 50점", reply["answer"])
+                self.assertIn("Java 개발 경험 · 100점", reply["answer"])
+
     def test_work_replaces_bare_technology_in_projects_and_excludes_the_job_request(self):
         profile = {}
         work = "MySQL을 운영했어, AWS RDS에서 백업과 복구를 담당했어"

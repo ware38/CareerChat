@@ -7,7 +7,7 @@ from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_profile
 from agent.llm import ModelReplyError, explain_jobs, get_client, select_tool
 from agent.profile import (FIT_GUIDE, describe_search, has_fit_evidence, personalized_search,
-                           recover_work, remember, search_profile)
+                           recover_work, remember, requests_analysis, search_profile)
 from agent.search_context import (check_search_request, check_statistics_request, interest_scope, merge_search,
                                   previous_search, search_snapshot)
 from rag.recommend import requested_role, title_matches
@@ -349,7 +349,7 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
             profile["_last_stats"] = args
         return reply
 
-    if name in ("save_profile", "search_jobs"):
+    if name in ("save_profile", "search_jobs", "analyze_skills", "build_roadmap"):
         changes = args if name == "save_profile" else args.setdefault("profile_update", {})
         recover_work(changes, message)
         if SAVE_ONLY.search("".join(message.split())):
@@ -359,6 +359,12 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
                 return make_reply("ok", "프로필에 저장할 내용을 알려 주세요.")
             remember(profile, changes, message)
             return make_reply("ok", "이 대화의 프로필에 반영했어요.")
+        # 저장이나 맞춤 검색으로 분류돼도 명시적인 재분석 요청은 선택한 공고에 적용한다.
+        if (job_id is not None and name in ("save_profile", "search_jobs")
+                and changes and requests_analysis(message)):
+            name = "analyze_skills"
+        if name in ("analyze_skills", "build_roadmap") and job_id is not None and changes:
+            remember(profile, changes, message)
     if delegate_actions and name in ("analyze_skills", "build_roadmap"):
         return dict(make_reply("ok", ""), action="analyze" if name == "analyze_skills" else "roadmap")
     if name == "find_references":

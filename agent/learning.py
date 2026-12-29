@@ -3,7 +3,7 @@ import re
 
 from agent.analysis import ASK_CAREER, analyze_skills, make_reply
 from agent.conditions import split_personal_condition
-from agent.profile import describe_search, personalized_search, search_profile
+from agent.profile import describe_search, personalized_search, requests_analysis, search_profile
 
 
 GOAL = "바로 지원할 공고를 찾을까요, 아니면 공부할 직무부터 골라 볼까요? ‘지원’ 또는 ‘공부’로 답해 주세요."
@@ -242,7 +242,8 @@ def continue_learning(message, profile, job_id):
         return make_reply("ok", "직무 상담을 종료했어요. 근무조건은 이 대화에 남겨 둘게요.")
     # 번호가 있어도 명시적인 새 요청은 일반 도구 선택으로 넘긴다.
     if stage and (re.search(r"통계(?:를|로|가|는|\s*(?:보여|알려|조회|내줘|[.?!]?$))|언급\s*비율", message) or
-                  (job_id is not None and re.search(r"로드맵|지원\s*조건\s*분석|직무\s*적합도", message))):
+                  (job_id is not None and (re.search(r"로드맵|지원\s*조건\s*분석|직무\s*적합도", message)
+                                           or requests_analysis(message)))):
         end_questions(profile, job_id)
         return None
     if stage == "goal":

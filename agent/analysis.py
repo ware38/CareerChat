@@ -3,7 +3,7 @@ import math
 
 from agent.fit import FitEvidence, assess_fit, prepare_evidence
 from agent.conditions import (
-    compare_qualification, comparison_name, track_for, unrestricted,
+    DURATION, compare_qualification, comparison_name, track_for, unrestricted,
 )
 
 
@@ -73,6 +73,8 @@ def _summarize(role, checks, fit, details):
                      "인턴은 본인 결과물이 있으면 100점이며, 근거가 부족한 역량도 0점으로 계산합니다.")
     for item in fit.items:
         value = "0점 · 근거 부족" if item.points is None else f"{item.score}점"
+        if checks[item.check_index]["result"] == "unknown" and DURATION.search(item.evidence):
+            value = f"역량 {value} · 수행 기간은 별도 확인"
         lines.append(f"- {item.name} · {value} ({item.reason})")
     results = [c["result"] for c in checks if c["kind"] == "required"]
     if results:

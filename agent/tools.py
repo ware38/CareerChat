@@ -44,6 +44,11 @@ class ProfileUpdate(Arguments):
     preferences: Filters | None = Field(default=None, description="희망 직무나 선호 조건. 필수가 아닌 조건")
 
 
+class Analysis(Arguments):
+    profile_update: ProfileUpdate | None = Field(
+        None, description="선택된 공고를 평가하기 전에 반영할 이번 발화의 새 이력만 입력한다. 없으면 생략한다.")
+
+
 Term = Annotated[str, Field(min_length=1, max_length=100)]
 Kind = Literal["required", "preferred"]
 
@@ -134,8 +139,8 @@ TOOLS = {
     "search_jobs": ("조건에 맞는 채용공고를 검색하거나 추천한다.", Search),
     "get_job_detail": ("선택한 직무의 공고 내용이나 필수·우대 요건을 조회한다.", Arguments),
     "get_skill_stats": ("기술이나 자격증 하나가 언급된 포지션 수와 비율을 조회한다.", Statistics),
-    "analyze_skills": ("선택한 직무의 요건과 사용자 역량을 비교해 직무적합도와 항목별 근거를 알려 준다.", Arguments),
-    "build_roadmap": ("선택한 직무를 분석한 뒤 준비 순서와 자격증 일정을 안내한다.", Arguments),
+    "analyze_skills": ("이번에 밝힌 이력을 반영해 선택한 공고의 직무적합도와 지원 조건을 비교한다.", Analysis),
+    "build_roadmap": ("선택한 직무를 분석한 뒤 준비 순서와 자격증 일정을 안내한다.", Analysis),
 }
 
 FUNCTION_TOOLS = [

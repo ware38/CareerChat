@@ -1,7 +1,7 @@
 """같은 대화에서 화면이 넘겨주는 profile 딕셔너리만 사용한다."""
 import re
 
-from agent.conditions import UNCERTAIN
+from agent.conditions import UNCERTAIN, project_clauses
 from agent.tools import LookupFilters
 from rag.profile import TECH
 from rag.recommend import embedding_query, requested_role
@@ -12,9 +12,9 @@ FIT_GUIDE = "보유 기술, 자격증 또는 프로젝트 경험을 알려 주�
 # Node.js와 1.5년의 점은 유지하고 "운영했습니다.AWS"는 두 문장으로 나눈다.
 SENTENCE = re.compile(r"[\n;!]+|(?<=[가-힣])\.|\.(?=\s|$)")
 COMPLETED = re.compile(
-    rf"(?:(?:{WORK.pattern}|수행|담당|개선|기획|진행|완료)(?:을|를)?\s*"
+    rf"(?:(?:{WORK.pattern}|수행|담당|개선|기획|진행|완료|수강|수료|이수)(?:을|를)?\s*"
     r"(?:(?:했|하였|해\s*봤|맡았)(?:어요?|습니다|다|음|는데요?)|한\s*(?:경험|적)이?\s*있(?:어요?|습니다|다))"
-    r"|만들었(?:어요?|습니다|다|는데요?))(?=$|[,\s])"
+    r"|(?:만들었|(?:강의|강좌|수업)(?:를|을|만)?\s*들었)(?:어요?|습니다|다|는데요?))(?=$|[,\s])"
 )
 NOT_MY_WORK = re.compile(
     r"팀원|동료|타인|친구|다른\s*사람|공고|지원자|채용|예시|예를\s*들|"
@@ -22,6 +22,14 @@ NOT_MY_WORK = re.compile(
     r"(?:공부|강의|수강|학습|시험|교육)(?:을|를)?\s*완료|"
     r"[?@]|https?://|\d{2,3}[-. ]?\d{3,4}[-. ]?\d{4}"
 )
+
+
+def requests_analysis(message):
+    """저장 요청이나 진행 중인 상담에 선택한 공고의 재평가 요청이 함께 있는지 확인한다."""
+    compact = "".join(message.split())
+    return bool(re.search(
+        r"(?:재분석|다시분석|지원조건(?:을)?분석|적합도(?:를|가|는)?(?:다시)?(?:계산|확인|분석|비교|알려))"
+        r"(?:해|해줘|해주세요|줘|주세요|부탁해|해줄래)?[요.!?~]*$", compact))
 
 
 def _work_key(value):
@@ -38,14 +46,15 @@ def recover_work(changes, message):
         # 쉼표로 연결한 작업은 함께 두고, 뒤에 붙인 검색·저장 요청만 제외한다.
         end = actions[-1].end()
         tail = part[end:].strip(" ,")
-        if tail and not re.search(r"찾아|추천|보여|소개|저장|기록|등록", tail):
+        if tail and not (re.search(r"찾아|추천|보여|소개|저장|기록|등록", tail) or requests_analysis(tail)):
             continue
         work = part[:end]
         if UNCERTAIN.search(work) or NOT_MY_WORK.search(work):
             continue
-        # 모델이 프로젝트 대신 기술명만 넣었다면 해당 원문과 중복 표시하지 않는다.
-        tools = {m[0].casefold() for m in TECH.finditer(work)}
-        projects = [p for p in changes.get("projects", []) if _work_key(p) not in tools]
+        # 같은 발화에서 모델이 기술명 또는 작업의 일부만 따로 담은 경우 원문을 한 번만 남긴다.
+        covered = {m[0].casefold() for m in TECH.finditer(work)}
+        covered.update(_work_key(part) for part in project_clauses(work))
+        projects = [p for p in changes.get("projects", []) if _work_key(p) not in covered]
         changes["projects"] = [*projects, work]
 
 

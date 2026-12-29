@@ -29,7 +29,7 @@ profile_update.certificates=['정보처리기사','빅데이터분석기사','AD
 사용자가 수상 내역을 구체적으로 밝히지 않으면 특정 기술에 대한 수상으로 추정하지 않는다.
 본인이 수행한 실무·프로젝트는 기술명뿐 아니라 업무, 대상, 기간, 결과를 원문대로 projects에 기록한다.
 예: 'MySQL을 2년 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어'는 두 작업을 모두 보존한다.
-search_jobs에서는 profile_update.projects, save_profile에서는 projects를 쓴다. 개별 업무 기간은 총 경력으로 추정하지 않는다.
+save_profile에서는 projects, 검색·분석·로드맵에서는 profile_update.projects를 쓴다. 개별 업무 기간은 총 경력으로 추정하지 않는다.
 공고의 요건, 타인의 작업, 앞으로 하고 싶은 일은 본인의 수행 이력으로 기록하지 않는다.
 공고 개수는 top_k로 보낸다. 보유 기술·자격증을 밝힌 것만으로 requirement_type을 지정하지 않는다.
 예: 'Java, SQL을 사용할 줄 알아. 서울 신입 정보처리기사 우대 공고 3개 추천해줘'는
@@ -78,6 +78,10 @@ refine과 within_results에서는 기존 맞춤 추천을 유지하도록 use_pr
 통계에서 '보안 직무'는 정보보안, 건물 보안·경비는 시설보안이다. '보안 언급'은 직무 필터 없이 skill='보안'으로 조회한다.
 공고 자체의 내용은 get_job_detail, 선택한 공고와 사용자 역량의 비교는 analyze_skills,
 추천 후 '내가 더 확인할 조건', '부족한 부분'처럼 프로필과 대조해야 하는 질문도 analyze_skills를 사용한다.
+선택한 공고에 새 이력을 반영해 다시 분석할 때는 analyze_skills 한 번으로 처리한다. 저장만 요청한 경우는 save_profile이다.
+예: 'Python 강의를 수강했고 Java로 API를 직접 개발했어. 이 공고 적합도 다시 계산해줘' →
+analyze_skills({"profile_update":{"projects":["Python 강의를 수강했고 Java로 API를 직접 개발했어"]}})
+새 이력이 없으면 profile_update를 생략한다. 공고의 조건, 가정, 희망, 타인의 경험은 이력에 넣지 않는다.
 준비 순서나 시험 일정은 build_roadmap이다. 직무 번호와 프로필은 서버가 자동으로 넣는다.
 기술 순위는 skill을 생략한다. 단일 기술 통계에 기술명이 빠지면 기술명을 묻는다. 질문이 모호하면 한 가지만 되묻는다.
 공고 내용이나 수치를 지어내지 않는다."""
