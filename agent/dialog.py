@@ -77,7 +77,7 @@ class Dialog:
         if self.job_id is None:
             return notice("먼저 추천 목록에서 공고를 골라 주세요.")
         profile = self.profile
-        if self.search_career and not profile.get("career"):
+        if self.search_career:
             profile = dict(profile, career=self.search_career)
         analysis = self.analyze(self.job_id, profile)
         if action == "analyze" or analysis["status"] != "ok" or not analysis["checks"]:

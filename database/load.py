@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import json
 from database.connection import connect, run
+from rag.competencies import CATEGORY, codes
 
 TRACKS = {"신입": (True, False), "경력": (False, True), "신입·경력": (True, True),
           "무관": (True, True), None: (None, None)}
@@ -108,6 +109,9 @@ def save_posting(data, *, vectors=None, model=None, connection=None):
                 rid = insert(db, "requirements", dict(job_chunk_id=link, kind=req["kind"],
                     applies_to=req["applies_to"], name=required(req, "name"), evidence=evidence),
                     "requirement_id", ("job_chunk_id", "kind", "applies_to", "name"))
+                for code in codes(evidence):
+                    sid = insert(db, "skills", dict(category=CATEGORY, name=code), "skill_id", ("category", "name"))
+                    run(db, "INSERT INTO requirement_skills VALUES (%s,%s) ON CONFLICT DO NOTHING", (rid, sid))
                 certs = set(j.get("named_preferred_certificates", []))
                 for tag in set(req.get("keywords", [])) | certs:
                     if not tag.strip() or tag.casefold() not in evidence.casefold():

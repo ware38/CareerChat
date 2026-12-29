@@ -27,6 +27,7 @@ class ChatTest(unittest.TestCase):
             "requirements": [{"kind": "required", "name": "SQL", "evidence": "SQL 활용 필수",
                               "applies_to": "공통", "keywords": ["SQL"]}],
         })
+        jobs.get_job_details = Mock(side_effect=lambda ids: {i: jobs.get_job_detail(i) for i in ids})
         roadmap = ModuleType("agent.roadmap")
         roadmap.build_roadmap = Mock(return_value={
             "status": "ok", "answer": "SQL 경험을 확인하세요.", "steps": [], "certificates": [],
@@ -186,6 +187,8 @@ class ChatTest(unittest.TestCase):
         analysis = chat("선택한 공고에서 내가 충족한 조건은?", profile, selected)
         self.jobs.get_job_detail.assert_called_once_with(42)
         self.assertEqual(analysis["checks"][0]["result"], "met")
+        self.assertIn("필수 요건 충족률 100%", analysis["answer"])
+        self.assertIsNone(analysis["stats"])
         self.assertEqual(len(self.requests), 3)
 
     def test_vague_request_asks_then_uses_the_reply(self):
@@ -202,7 +205,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(profile, {"skills": ["SQL"], "preferences": {"role": ["데이터 분석"]}})
         self.jobs.search_jobs.assert_called_once_with(
-            query="데이터 분석 SQL", filters={}, top_k=5, profile=profile)
+            query="데이터 분석 SQL", filters={}, top_k=20, profile=profile)
         self.assertIn("데이터 분석 SQL", result["answer"])
 
     def test_separate_profile_and_recommendation(self):
@@ -218,7 +221,7 @@ class ChatTest(unittest.TestCase):
         self.answer("추천 공고입니다.")
         reply = chat("나한테 맞는 공고 찾아줘", profile)
         self.jobs.search_jobs.assert_called_once_with(
-            query="정규직 SQL Python SQLD", top_k=5, filters={"location": "서울", "career": "신입"},
+            query="정규직 SQL Python SQLD", top_k=20, filters={"location": "서울", "career": "신입"},
             profile=profile)
         self.assertIn("필수 조건", reply["answer"])
         self.assertNotIn("비공개 프로젝트", str(self.requests))
@@ -240,18 +243,90 @@ class ChatTest(unittest.TestCase):
         self.answer("부산 채용공고입니다.")
         chat("부산에서만 일할 수 있고 인턴이면 좋겠어. Java 할 줄 알아. 맞춤 추천해 줘", profile)
         self.jobs.search_jobs.assert_called_once_with(
-            query="Java 인턴", top_k=5, filters={"location": "부산"}, profile=profile)
+            query="Java 인턴", top_k=20, filters={"location": "부산"}, profile=profile)
         self.assertEqual(profile["skills"], ["java"])
+
+    def test_portfolio_alone_ranks_jobs_and_keeps_selection_and_v3_sources(self):
+        profile = {}
+        self.tool("search_jobs", profile_update={"skills": ["SQL"], "projects": ["SQL로 매출 분석 수행", "R 강의 수강"]})
+        hits = [dict(SOURCE, posting_job_id=i, company=f"기업{i}") for i in (11, 12, 13, 14, 15)]
+        self.jobs.search_jobs.return_value = hits
+
+        def detail(job_id):
+            source = next(h for h in hits if h["posting_job_id"] == job_id)
+            required = {11: [], 12: ["Python"], 13: ["SQL", "R"], 14: ["SQL"], 15: ["SQL"]}[job_id]
+            reqs = [dict(kind="required", name=s, evidence=s + " 필수", applies_to="공통") for s in required]
+            reqs.append(dict(kind="preferred", name="SQL", evidence="SQL 우대", applies_to="공통"))
+            return dict(source, requirements=reqs)
+
+        self.jobs.get_job_detail.side_effect = detail
+        reply = chat("제 포트폴리오예요. SQL로 매출 분석을 했고 R 강의를 수강했어요.", profile)
+        self.assertEqual(self.requests[0]["tool_choice"]["name"], "search_jobs")
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["query"], "SQL")
+        self.assertEqual(self.jobs.get_job_detail.call_count, 5)
+        self.assertEqual([row["posting_job_id"] for row in reply["sources"]], [14, 15, 13, 12, 11])
+        self.assertEqual(reply["sources"][0], hits[3])
+        self.assertEqual(set(reply["sources"][0]), set(SOURCE))
+        self.assertEqual(reply["checks"], [])
+        self.assertIsNone(reply["stats"])
+        self.assertIn("1. 기업14", reply["answer"])
+        self.assertIn("직무적합도 75%", reply["answer"])
+        self.assertIn("확인 필요 1건", reply["answer"])
+        self.assertNotIn("매출 분석", reply["answer"])
+        self.tool("analyze_skills")
+        selected = reply["sources"][0]["posting_job_id"]
+        analysis = chat("이 공고 지원 조건이 나랑 맞아?", profile, selected)
+        self.assertIn("직무적합도 100%", analysis["answer"])
+        self.jobs.get_job_detail.assert_called_with(14)
+
+    def test_personal_ranking_keeps_only_displayed_ids_and_scores_unknown_as_zero(self):
+        hits = [dict(SOURCE, posting_job_id=i) for i in range(1, 21)]
+        self.jobs.search_jobs.return_value = hits
+
+        def detail(jid):
+            topics = ["Git"] if jid == 19 else ["SQL", "Java", "Linux"]
+            reqs = [dict(kind="required", name=t, evidence=t, applies_to="공통") for t in topics]
+            return dict(SOURCE, posting_job_id=jid, requirements=reqs)
+
+        self.jobs.get_job_detail.side_effect = detail
+        self.tool("search_jobs", use_profile=True, query="SQL", top_k=2)
+        reply = chat("내게 맞는 공고 2개 추천해줘", {"projects": ["Git 강의 수강", "SQL 쿼리 작성"]})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["top_k"], 20)
+        self.jobs.get_job_details.assert_called_once_with(list(range(1, 21)))
+        self.assertEqual([h["posting_job_id"] for h in reply["sources"]], [19, 1])
+        self.assertEqual(reply["search_context"]["ids"], [19, 1])
+        self.assertEqual(reply["search_context"]["args"]["top_k"], 2)
+        self.assertIn("직무적합도 50%", reply["answer"])
+        self.assertIn("직무적합도 33.3%", reply["answer"])
+
+    def test_portfolio_save_only_does_not_search(self):
+        self.tool("save_profile", skills=["SQL"])
+        profile = {}
+        chat("내 포폴에 SQL을 저장만 해 줘", profile)
+        self.assertEqual(profile["skills"], ["SQL"])
+        self.assertEqual(self.requests[0]["tool_choice"], "auto")
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_portfolio_with_unverified_requirements_preserves_search_order(self):
+        hits = [dict(SOURCE, posting_job_id=i) for i in (99, 42)]
+        self.jobs.search_jobs.return_value = hits
+        self.jobs.get_job_detail.side_effect = lambda jid: dict(
+            self.jobs.get_job_detail.return_value, posting_job_id=jid)
+        self.tool("search_jobs", profile_update={"skills": ["Python"]})
+        reply = chat("제 이력서예요. Python을 할 줄 알아요.", {})
+        self.assertIn("검색 순서를 유지", reply["answer"])
+        self.assertEqual(reply["sources"], hits)
+        self.assertEqual(reply["answer"].count("확인 필요 1건"), 2)
+        self.assertNotIn("미충족 1건", reply["answer"])
 
     def test_one_off_override_and_isolation(self):
         profile = {"skills": ["SQL"], "required_filters": {"location": "서울"}}
         self.tool("search_jobs", use_profile=True, filters={"location": "대전"})
-        self.answer("대전 공고입니다.")
         chat("이번에는 대전에서 내 기술에 맞는 공고를 찾아줘", profile)
         self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "대전"})
         self.assertEqual(profile["required_filters"]["location"], "서울")
         self.tool("search_jobs", use_profile=True)
-        self.answer("서울 공고입니다.")
         chat("나에게 맞는 공고 찾아줘", profile)
         self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "서울"})
         self.jobs.search_jobs.reset_mock()
@@ -270,7 +345,7 @@ class ChatTest(unittest.TestCase):
         reply = chat("나한테 맞는 공고 찾아줘", profile)
         self.assertEqual(reply["status"], "no_data")
         self.jobs.search_jobs.assert_called_once_with(
-            query="부산 SQL Python", filters={}, top_k=5, profile=profile)
+            query="부산 SQL Python", filters={}, top_k=20, profile=profile)
 
     def test_statistics_ignore_personal_filters(self):
         profile = {"career": "신입", "required_filters": {"location": "서울"}, "skills": ["SQL"]}
@@ -378,6 +453,18 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(profile["required_filters"], {"location": "서울"})
         self.assertEqual(chat("아무거나", profile)["status"], "no_data")
         self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], {"location": "서울"})
+
+    def test_learning_recalculates_rate_after_confirmation(self):
+        profile = {"required_filters": {"location": "서울"}}
+        chat("나 일하고 싶어", profile)
+        chat("공부", profile)
+        first = chat("1번 공고", profile)
+        self.assertEqual(first["checks"][0]["result"], "unknown")
+        confirmed = chat("네", profile)
+        self.assertIn("필수 요건 충족률 100%", confirmed["answer"])
+        self.assertEqual(confirmed["checks"][0]["result"], "met")
+        self.assertEqual(first["checks"][0]["result"], "unknown")
+        self.roadmap.build_roadmap.assert_not_called()
 
     def test_ask_track_then_required_before_preferred(self):
         profile = {"required_filters": {"location": "서울"}}

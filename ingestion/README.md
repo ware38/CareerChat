@@ -64,3 +64,17 @@ python -m ingestion.pipeline data/raw/single01 --collection extra01 --limit 5 --
 - `crawl.py`와 `jobkorea.py`가 공고를 수집하고 `preprocess.py`가 중복과 마감 공고를 제외한다.
 - `pipeline.py`가 원문과 추출 결과를 검증하고 `grades.py`가 활용 등급을 분류한다.
 - `publish.py`가 적재를 관리한다. 벡터 생성과 캐시 처리는 `rag/vectors.py`, DB 저장은 `database/load.py`가 담당한다.
+
+## 추천용 A등급 역량 갱신
+
+`python -m ingestion.competencies`는 접수 중인 검수본만 로컬 SQLite에 가공한다.
+`python -m ingestion.competencies --save`는 관리자 환경에서 같은 포지션의 DB 요건과 원문을 대조하고
+누락된 역량 연결만 추가한 뒤 재조회한다. 기존 태그·공고·벡터를 지우지 않는다.
+새 공고는 기존 적재 과정에서도 역량 코드가 함께 저장된다.
+
+- `skills.category = 'competency'`인 행의 `name`이 문자열 코드다. 연결에는 기존 정수 PK를 사용한다.
+- 자격증 매핑과 공통인 코드는 `certification_scores.skill_id`와 비교한다. 코드 일치만으로 실무 경험을 인정하지 않는다.
+- `requirement_skills`는 원문에서 언급된 기술을 가리킨다. 선택 요건의 모든 기술을 필수로 해석하지 않는다.
+- 맞춤 추천은 A등급 검색 후보 최대 20건의 전체 요건을 다시 읽고, 지원 전형에 맞는 필수 역량을 평가한다.
+  근거가 부족한 역량은 0점으로 포함하며, 평가할 필수 역량 자체가 없으면 산정을 보류한다.
+  동점은 검색 순서를 유지한다. 기본 출력은 5건이다.

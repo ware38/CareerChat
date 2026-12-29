@@ -10,7 +10,7 @@ def unrestricted(text):
 
 def year_bounds(text):
     """전체가 일반 경력 조건인 문구만 인정한다. 'DB 운영 경험 3년'은 별도 확인한다."""
-    text = re.sub(r"\s+", "", text).rstrip(".").removesuffix("필수")
+    text = re.sub(r"\s+", "", text).lstrip("*ㆍ•-").rstrip(".").removesuffix("필수")
     text = re.sub(r"^(?:경력[:：])?(?:신입(?:·|/|또는))?(?:경력)?", "", text)
     span = re.fullmatch(r"(\d+)년?(?:이상)?[~～∼–-](\d+)년(?:이하)?", text)
     if span:

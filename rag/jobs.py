@@ -13,7 +13,7 @@ from rag.recommend import conditions, eligible, embedding_query, similarity_orde
 FIELDS = {"role", "location", "career", "employment_type", "company_size", "sector"}
 
 
-def _rows(db, filters=None, *, active=False, job_id=None, vector=None):
+def _rows(db, filters=None, *, active=False, job_id=None, job_ids=None, vector=None):
     filters = filters or {}
     if filters.keys() - FIELDS:
         raise ValueError("지원하지 않는 필터")
@@ -26,6 +26,11 @@ def _rows(db, filters=None, *, active=False, job_id=None, vector=None):
     if job_id is not None:
         where.append("j.posting_job_id=%s")
         params.append(job_id)
+    if job_ids is not None:
+        if not job_ids:
+            return []
+        where.append("j.posting_job_id IN (" + ",".join(["%s"] * len(job_ids)) + ")")
+        params.extend(job_ids)
     for key, val in filters.items():
         if val is None:
             continue
@@ -57,7 +62,7 @@ def _rows(db, filters=None, *, active=False, job_id=None, vector=None):
              j.experienced_min_years,j.experienced_max_years,
              CASE WHEN j.accepts_entry AND j.accepts_experienced THEN '신입·경력'
                   WHEN j.accepts_entry THEN '신입' WHEN j.accepts_experienced THEN '경력' END AS career,
-             r.requirement_id,r.name,r.kind,r.applies_to,r.evidence,s.name AS keyword
+             r.requirement_id,r.name,r.kind,r.applies_to,r.evidence,s.name AS keyword,s.category AS tag_category
              FROM posting_jobs j JOIN postings p ON p.posting_id=j.posting_id
              JOIN companies c ON c.company_id=p.company_id
              LEFT JOIN job_chunks jc ON jc.posting_job_id=j.posting_job_id
@@ -70,6 +75,7 @@ def _rows(db, filters=None, *, active=False, job_id=None, vector=None):
         r = dict(rec)
         similarity = r.pop("similarity", None)
         jid, rid, tag = r["posting_job_id"], r.pop("requirement_id"), r.pop("keyword")
+        category = r.pop("tag_category")
         req = {k: r.pop(k) for k in ("kind", "name", "applies_to", "evidence")}
         job = rows.setdefault(jid, dict(**r, requirements=[]))
         if rid is None or (filters.get("career") and req["applies_to"] not in ("공통", filters["career"])):
@@ -79,7 +85,9 @@ def _rows(db, filters=None, *, active=False, job_id=None, vector=None):
             if similarity is not None:
                 reqs[rid]["similarity"] = similarity
             job["requirements"].append(reqs[rid])
-        if tag:
+        if category == "competency":
+            reqs[rid].setdefault("competency_codes", []).append(tag)
+        elif tag:
             reqs[rid]["keywords"].append(tag)
     return list(rows.values())
 
@@ -90,6 +98,12 @@ def get_job_detail(posting_job_id: int) -> dict | None:
     with connect() as db:
         rows = _rows(db, job_id=posting_job_id)
     return rows[0] if rows else None
+
+
+def get_job_details(ids):
+    """후보 전체의 필수·우대 원문을 한 번에 조회한다. 검색어와 일치한 문장만 평가하지 않는다."""
+    with connect() as db:
+        return {r["posting_job_id"]: r for r in _rows(db, active=True, job_ids=ids)}
 
 
 def candidates(filters, *, source="supabase", vector=None, sizes=False):
