@@ -2,8 +2,9 @@
 import unittest
 from unittest.mock import patch
 
-from agent.analysis import analyze_skills
+from agent.analysis import analyze_skills, scoring_profile
 from agent.fit import assess_fit
+from rag.skill_match import parse
 
 
 def item(text, result="unknown", kind="required"):
@@ -11,6 +12,37 @@ def item(text, result="unknown", kind="required"):
 
 
 class FitTest(unittest.TestCase):
+    def test_recommendation_reuses_profile_for_candidates_and_reserves(self):
+        original = dict(skills=["SQL", "Python"], projects=["Python으로 서버 개발"], certificates=["SQLD"])
+        job = dict(role="개발", requirements=[
+            dict(kind="required", applies_to="공통", name=text, evidence=text)
+            for text in ("Python 개발 경험", "SQL 활용", "SQLD 보유", "Java 경험")
+        ])
+        with patch("rag.jobs.certificate_scores", return_value={"sql": (50, "SQLD")}) as scores:
+            expected = analyze_skills(1, original, job=job, include_fit=True)
+            scores.reset_mock()
+            with patch("agent.fit.parse", wraps=parse) as parser:
+                prepared = scoring_profile(original)
+                for jid in range(1, 61):
+                    reply = analyze_skills(jid, prepared, job=job, include_fit=True)
+                    self.assertEqual(reply, expected)
+                    if jid in (20, 60):
+                        self.assertEqual(parser.call_count, 3)
+            scores.assert_called_once_with(["SQLD"])
+        self.assertEqual(set(original), {"skills", "projects", "certificates"})
+        self.assertEqual(set(expected), {"status", "answer", "checks", "sources", "stats", "fit"})
+
+    def test_profile_is_reparsed_for_each_request(self):
+        profile = {"skills": ["SQL"]}
+        checks = [item("SQL 활용")]
+        with patch("agent.fit.parse", wraps=parse) as parser:
+            first = scoring_profile(profile)
+            self.assertEqual(assess_fit(checks, first).rate, .5)
+            profile["skills"] = ["Java"]
+            self.assertEqual(assess_fit(checks, scoring_profile(profile)).rate, 0)
+            self.assertEqual(assess_fit(checks, first).rate, .5)
+            self.assertEqual(parser.call_count, 2)
+
     def test_internship_needs_a_deliverable_for_full_credit(self):
         for entry, points in [
             ("Java 인턴 1개월", 50), ("Java 인턴 6개월", 50),

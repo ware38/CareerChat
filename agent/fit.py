@@ -1,10 +1,11 @@
 """필수 역량별 준비도. 원문 기반 v3 자격 판정과 분리해서 계산한다."""
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from rag.competencies import split_evidence
 from agent.conditions import certificate_key, certificate_requirement
-from rag.skill_match import matches, parse, requirement
+from rag.skill_match import Requirement, matches, parse, requirement
 
 
 @dataclass(frozen=True)
@@ -266,8 +267,15 @@ def _fit_checks(checks):
             yield index, unit
 
 
-def assess_fit(checks, profile):
-    """필수 역량 한 항목당 최대 100점. 근거가 없는 역량도 0점으로 평균에 포함한다."""
+class FitEvidence(NamedTuple):
+    labels: set[str]
+    held: set[str]
+    projects: list[tuple[str, Requirement]]
+    certificates: set[str]
+
+
+def prepare_evidence(profile):
+    """추천 한 번에 사용하는 지원자의 기술·교육·수행 근거를 해석한다."""
     labels = {_clean(v) for v in profile.get("skills", [])}
     held = _declared_skills(labels)
     projects = list(_tasks(profile.get("projects", [])))
@@ -277,6 +285,15 @@ def assess_fit(checks, profile):
     projects = [(entry, parse(entry)) for entry in projects if not NO_TRAINING.search(entry)]
     certificates = {"".join(v.casefold().split()) for v in profile.get("certificates", [])}
     certificates.update(certificate_key(v) for v in profile.get("certificates", []))
+    return FitEvidence(labels, held, projects, certificates)
+
+
+def assess_fit(checks, profile):
+    """필수 역량 한 항목당 최대 100점. 근거가 없는 역량도 0점으로 평균에 포함한다."""
+    prepared = profile.get("_fit_evidence")
+    if not isinstance(prepared, FitEvidence):
+        prepared = prepare_evidence(profile)
+    labels, held, projects, certificates = prepared
     items = []
     for index, check in _fit_checks(checks):
         text = _clean(check["evidence"])
