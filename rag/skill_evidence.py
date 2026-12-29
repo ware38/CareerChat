@@ -45,6 +45,7 @@ def search_skill_evidence(query, limit=5, *, local=False):
                 scores.append(dict(row, score=score))
         return sorted(scores, key=lambda r: -r["score"])[:limit]
     with connect() as db:
+        db.execute("SET LOCAL search_path = public, extensions")
         result = db.execute("""SELECT payload, 1 - (embedding <=> %s::vector) AS score
             FROM career_reference.skills s
             WHERE current_batch AND model=%s

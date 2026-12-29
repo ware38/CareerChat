@@ -20,6 +20,8 @@ python -m pip install -r requirements-a.txt -r requirements-c.txt
 python -m streamlit run frontend/app.py
 ```
 
+배포 전에는 [OCI 실행·검증·롤백 절차](docs/OCI.md)와 [팀 연동 규격](docs/CareerChat_Team_Guide_v3.md)을 확인한다.
+
 ## 발표에서 보여 줄 흐름
 
 “Python과 SQL을 사용하는 서울 신입 백엔드 공고를 추천해줘”라고 입력한 뒤 “첫 번째 공고의 우대사항은?”이라고 묻는다. 추천 카드와 원문을 대조한다.

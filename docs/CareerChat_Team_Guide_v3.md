@@ -53,7 +53,8 @@ if analysis["status"] == "ok" and analysis["checks"]:
 | `fit.rate` | 0~1의 필수 역량 평균. 평가할 역량이 없으면 null |
 | `fit.items[].check_index` | 같은 응답의 `checks`에서 0부터 시작하는 위치. 한 요건의 독립적인 기술 절은 같은 위치를 공유 |
 | `name`, `evidence`, `reason` | 표시 이름, 공고의 해당 구절, 점수 근거 |
-| `skills`, `actions`, `level`, `operator` | 기술 코드, 수행 작업, 요구 수준, AND 또는 OR |
+| 기술과 작업 | `skills`는 기술 코드, `actions`는 작업, `concepts`는 세부 개념, `level`은 요구 수준 |
+| 선택 조건 | `operator`는 기술 간 AND·OR, `action_operator`는 작업 간 AND·OR. ‘SQL Server 운영 또는 개발’은 SQL Server 한 기술과 두 작업 중 하나를 요구 |
 | `score`, `has_evidence` | 0·50·100점과 근거 유무. 확인되지 않은 경우도 0점으로 평균에 포함 |
 | `review`, `duration` | 혼합 조건 검수 여부와 별도 기간 확인이 필요한 문구의 존재 여부 |
 
@@ -64,6 +65,10 @@ if analysis["status"] == "ok" and analysis["checks"]:
 - A의 `rag.jobs.certificate_scores`가 보유 자격증의 활성 매핑에서 역량별 최고점을 읽는다. B의 `scoring_profile`이 한 추천 요청 안에서 재사용한다. 단일 지식 요건에는 50·100점을 적용하고 복합 요건의 기초 지식은 최대 50점으로 제한한다. 운영·구축 등 실무 증명은 별도로 요구한다.
 - C는 100점 작업의 반복 질문을 생략한다. 연수가 함께 적혀 있으면 기간만 확인한다. 50점은 실습 보완, 명시적 미충족은 보완, 근거 부족과 해석이 모호한 조건은 확인으로 안내한다. `steps`의 외부 필드는 `order`, `action`, `name`을 유지한다.
 - 팀 합의 전에는 로컬 통합본에서 검증한다. `python -m ingestion.competencies`는 직무와 역량 구조를 로컬 SQLite에만 만든다. 앱은 같은 규칙으로 조회 원문을 해석한다. 공용 DB에 새 테이블을 추가할 필요가 없다.
+
+## 배포 전 확인
+
+검수본 원문에만 있는 요건도 채점에 쓰인다. 구조화 테이블만으로 대체하면 일부 필수 역량이 평균에서 빠지므로 이번 통합본은 기존 조회 방식을 유지한다. 검수본을 보유한 A는 `python -m ingestion.competencies`로 직무와 역량을 검수하고, 팀 계정 설정이 있는 PC에서 `python -m database.audit_team`으로 DB 원문과 벡터 연결을 읽기 전용으로 대조한다. 서버 실행과 롤백은 [OCI 배포 점검](OCI.md)을 참고한다.
 
 ## Git
 
