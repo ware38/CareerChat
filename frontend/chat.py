@@ -1,5 +1,6 @@
 """C 담당. 공통 채팅 화면. 추천 → 선택 → 분석 → 로드맵을 한 대화에서 잇는다."""
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import streamlit as st
@@ -37,17 +38,20 @@ def profile_form(dialog):
     p, version = dialog.profile, st.session_state.form_version
     with st.sidebar.form(f"profile{version}"):
         st.subheader("내 프로필")
-        major = st.text_input("전공", p["major"] or "")
+        major = st.text_input("전공", p["major"] or "", key=f"major-{version}")
         career = st.selectbox("구분", ["선택 안 함", "신입", "경력"],
-                              index=["선택 안 함", "신입", "경력"].index(p["career"] or "선택 안 함"))
-        years = st.number_input("경력 연수", 0, 50, int(p["experience_years"] or 0), help="경력일 때만 써요.")
-        skills = st.text_input("기술", ", ".join(p["skills"]), placeholder="SQL, Python")
-        certificates = st.text_input("자격증", ", ".join(p["certificates"]), placeholder="SQLD")
-        projects = st.text_area("프로젝트", "\n".join(p["projects"]), placeholder="한 줄에 하나씩")
+                              key=f"career-{version}", index=["선택 안 함", "신입", "경력"].index(p["career"] or "선택 안 함"))
+        years = st.number_input(
+            "경력 연수", 0.0, 100.0, float(p["experience_years"] or 0),
+            step=0.5, key=f"years-{version}", help="경력일 때만 써요.",
+        )
+        skills = st.text_input("기술", ", ".join(p["skills"]), key=f"skills-{version}", placeholder="SQL, Python")
+        certificates = st.text_input("자격증", ", ".join(p["certificates"]), key=f"certs-{version}", placeholder="SQLD")
+        projects = st.text_area("프로젝트", "\n".join(p["projects"]), key=f"projects-{version}", placeholder="한 줄에 하나씩")
         if st.form_submit_button("저장", width="stretch"):
             career = None if career == "선택 안 함" else career
             dialog.profile = dict(p, major=major.strip() or None, career=career,
-                                  experience_years={"신입": 0, "경력": int(years)}.get(career),
+                                  experience_years={"신입": 0, "경력": years}.get(career),
                                   skills=split(skills), certificates=split(certificates),
                                   projects=[v.strip() for v in projects.splitlines() if v.strip()])
             st.toast("프로필을 저장했어요. 다음 질문부터 반영돼요.")
@@ -117,7 +121,11 @@ def main():
     message = st.chat_input("질문을 입력해 주세요", max_chars=1600) or st.session_state.pop("pending", None)
     if message:
         with st.spinner("답변을 준비하고 있어요."):
+            fields = ("major", "career", "experience_years", "skills", "certificates", "projects")
+            before = deepcopy({k: dialog.profile.get(k) for k in fields})
             dialog.ask(message)
+            if any(dialog.profile.get(k) != v for k, v in before.items()):
+                st.session_state.form_version += 1
         st.rerun()
 
 
