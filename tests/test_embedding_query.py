@@ -31,6 +31,19 @@ class EmbeddingQueryTest(unittest.TestCase):
         self.assertEqual(ids("백엔드", targets=[1, 3]), [1, 3])
         self.assertEqual(ids(None), [1, 4, 3, 2])
 
+    def test_role_order_handles_ties_missing_vectors_and_negative_scores(self):
+        self.candidates.return_value = [
+            dict(posting_job_id=1, role="서버 개발자", requirements=[{}]),
+            dict(posting_job_id=4, role="백엔드", requirements=[dict(similarity=.4)]),
+            dict(posting_job_id=2, role="영업", requirements=[dict(similarity=.9)]),
+            dict(posting_job_id=3, role="백엔드", requirements=[dict(similarity=.2), dict(similarity=.4)]),
+            dict(posting_job_id=5, role="백엔드", requirements=[dict(similarity=-.1)]),
+        ]
+        rows = jobs.search_rows("", {"role": "백엔드"})
+        self.assertEqual([r["posting_job_id"] for r in rows], [3, 4, 5, 1, 2])
+        self.assertEqual(rows[0]["best"]["similarity"], .4)
+        self.assertIsNone(rows[3]["similarity"])
+
     def test_specific_roles_do_not_expand_to_an_entire_industry(self):
         from rag.recommend import requested_role, title_matches
 

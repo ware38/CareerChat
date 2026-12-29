@@ -53,15 +53,20 @@ def eligible(row, filters):
     return True
 
 
-def similarity_order(rows):
-    """포지션별 최고 유사도와 그 원문을 선택한다. 동점과 일반 조회는 ID 순이다."""
+def similarity_order(rows, *, role=""):
+    """최고 유사도 요건을 고르고 희망 직무군, 유사도 내림차순, ID 순으로 정렬한다."""
+    def order(row):
+        related = bool(role) and not title_matches(role, row["role"])
+        score = row["similarity"]
+        return related, score is None, -(score or 0), row["posting_job_id"]
+
     results = []
     for row in rows:
         if not row["requirements"]:
             continue
         best = max(row["requirements"], key=lambda req: req.get("similarity", -float("inf")))
         results.append(dict(row, best=best, similarity=best.get("similarity")))
-    return sorted(results, key=lambda r: (r["similarity"] is None, -(r["similarity"] or 0), r["posting_job_id"]))
+    return sorted(results, key=order)
 
 
 def embedding_query(role, topic, skills=()):

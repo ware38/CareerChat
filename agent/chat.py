@@ -29,6 +29,7 @@ JOB_REQUEST = re.compile(
 )
 
 PERSONAL_WINDOW = 20
+NO_STATS = "조건에 맞는 검수 포지션이 없어 비율을 계산할 수 없습니다."
 
 
 def _personal_request(text, job_id):
@@ -46,31 +47,39 @@ def _score_candidates(hits, profile):
     from rag.jobs import get_job_details
 
     details = get_job_details([hit["posting_job_id"] for hit in hits])
-    ranked = []
+    scored = []
     for hit in hits:
         job_id = hit["posting_job_id"]
         if job_id not in details:
             continue
         analysis = analyze_skills(job_id, profile, job=details[job_id], include_fit=True)
-        checks = analysis["checks"]
-        fit = analysis.get("fit", {})
-        items = fit.get("items", [])
-        reason = fit["summary"] if checks else "직무적합도 산정 보류 · " + analysis["answer"]
-        confirmed = [item["name"] for item in items if item["score"] == 100]
-        pending = [item["name"] for item in items if not item["has_evidence"]]
-        if confirmed:
-            reason += " · 100점 역량: " + ", ".join(confirmed[:2])
-        credit = [item["reason"] for item in items if item["score"] and "지식 인정" in item["reason"]]
-        if credit:
-            reason += " · " + ", ".join(dict.fromkeys(credit))
-        if pending:
-            reason += " · 확인할 역량: " + pending[0][:85]
-        missing = [c for c in checks if c["kind"] == "required" and c["result"] == "unmet"]
-        if missing:
-            reason += " · 필수 미충족: " + missing[0]["evidence"][:85]
-        ranked.append((fit.get("rate"), hit, reason))
+        scored.append((analysis.get("fit", {}).get("rate"), hit, analysis))
+    return scored
 
-    return ranked
+
+def _fit_reason(analysis):
+    """최종 목록에 남은 포지션만 점수 근거와 확인할 요건을 요약한다."""
+    checks = analysis["checks"]
+    fit = analysis.get("fit", {})
+    items = fit.get("items", [])
+    parts = [fit["summary"] if checks else "직무적합도 산정 보류 · " + analysis["answer"]]
+    confirmed = [item["name"] for item in items if item["score"] == 100]
+    credit = [item["reason"] for item in items if item["score"] and "지식 인정" in item["reason"]]
+    pending = next((item for item in items if not item["has_evidence"]), None)
+    missing = next((c for c in checks if c["kind"] == "required" and c["result"] == "unmet"), None)
+    if confirmed:
+        parts.append("100점 역량: " + ", ".join(confirmed[:2]))
+    if credit:
+        parts.append(", ".join(dict.fromkeys(credit)))
+    if pending:
+        parts.append("확인할 역량: " + pending["name"][:85])
+    if missing:
+        parts.append("필수 미충족: " + missing["evidence"][:85])
+    return " · ".join(parts)
+
+
+def _related_ids(role, hits):
+    return {hit["posting_job_id"] for hit in hits if role and not title_matches(role, hit["role"])}
 
 
 def _recommend(hits, profile, limit, role=""):
@@ -82,10 +91,15 @@ def _recommend(hits, profile, limit, role=""):
     if not ranked:
         return make_reply("no_data", "공고 상세 정보가 변경됐어요. 다시 검색해 주세요.")
 
-    ranked.sort(key=lambda row: (row[0] is None, bool(role) and not title_matches(role, row[1]["role"]),
-                                 -(row[0] or 0)))
+    # 실제로 채점한 후보만 분류하고 정렬과 설명, 카드에 같은 판정을 쓴다.
+    related_ids = _related_ids(role, (hit for _, hit, _ in ranked))
+
+    def order(candidate):
+        rate, hit, _ = candidate
+        return rate is None, hit["posting_job_id"] in related_ids, -(rate or 0)
+
     total = len(ranked)
-    ranked = ranked[:limit]
+    ranked = sorted(ranked, key=order)[:limit]
     rates = [rate for rate, _, _ in ranked if rate is not None]
     deferred = len(ranked) - len(rates)
     if not rates:
@@ -100,19 +114,25 @@ def _recommend(hits, profile, limit, role=""):
         if deferred:
             intro += f" 산정을 보류한 공고 {deferred}건은 목록 끝에 덧붙였어요."
     lines = [intro]
-    for i, (_, hit, reason) in enumerate(ranked, 1):
-        if role and not title_matches(role, hit["role"]):
+    for i, (_, hit, analysis) in enumerate(ranked, 1):
+        reason = _fit_reason(analysis)
+        if hit["posting_job_id"] in related_ids:
             reason = "관련 직무 · " + reason
         lines.append(f"{i}. {hit['company']} · {hit['role']} — {reason}")
-    return make_reply("ok", "\n\n".join(lines), [hit for _, hit, _ in ranked])
+    reply = make_reply("ok", "\n\n".join(lines), [hit for _, hit, _ in ranked])
+    _label_roles(reply, role, related_ids)
+    return reply
 
 
-def _label_roles(reply, role, ranked):
+def _label_roles(reply, role, related_ids=None):
     """표시한 카드만 집계한다. 별도 메타데이터를 써서 분석용 Source 규격을 유지한다."""
     rows = reply["sources"]
     if not role or not rows:
         return
-    related = [r["posting_job_id"] for r in rows if not title_matches(role, r["role"])]
+    ranked = related_ids is not None
+    if not ranked:
+        related_ids = _related_ids(role, rows)
+    related = [r["posting_job_id"] for r in rows if r["posting_job_id"] in related_ids]
     reply["related_job_ids"] = related
     if not related:
         return
@@ -130,7 +150,7 @@ def _statistics(args):
     stats = get_skill_stats(**args)
     total, matched, skill = stats["total"], stats["matched"], stats["skill"]
     if total == 0:
-        return make_reply("no_data", "조건에 맞는 검수 포지션이 없어 비율을 계산할 수 없습니다.", stats=stats)
+        return make_reply("no_data", NO_STATS, stats=stats)
 
     conditions = ", ".join(map(str, (args.get("filters") or {}).values()))
     label = {"preferred": "우대", "required": "필수"}.get(args.get("requirement_type"), "필수 또는 우대")
@@ -144,14 +164,11 @@ def _statistics(args):
 
 def _summary(args):
     from rag import statistics
-    from rag.jobs import candidates
-    from rag.recommend import conditions
+    from rag.jobs import statistics_rows
 
-    filters = conditions(args.get("filters"))
-    rows = candidates(filters, sizes=args["group_by"] == "company_size")
-    rows = statistics.for_role(rows, filters.get("role"))
+    filters, rows = statistics_rows(args.get("filters"), sizes=args["group_by"] == "company_size")
     if not rows:
-        return make_reply("no_data", "조건에 맞는 검수 포지션이 없어 비율을 계산할 수 없습니다.")
+        return make_reply("no_data", NO_STATS)
     return make_reply("ok", statistics.summarize(
         rows, filters, group_by=args["group_by"], skill=args.get("skill"),
         requirement_type=args.get("requirement_type"), certificates_only=args.get("certificates_only", False),
@@ -281,7 +298,8 @@ def _search(args, message, profile, *, personal, study, interest=None):
         if args.get("filters", {}).get("career"):
             scoring["career"] = args["filters"]["career"]
         reply = _recommend(reply["sources"], scoring, args.get("top_k", 5), role)
-    _label_roles(reply, role, rank_by_fit)
+    else:
+        _label_roles(reply, role)
     if personal and reply["sources"]:
         if not rank_by_fit:
             reply["answer"] += " " + FIT_GUIDE
@@ -308,8 +326,13 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
     name, args = call.name, call.args
     if name in ("get_skill_stats", "summarize_jobs"):
         check_statistics_request(args, message, last_stats)
-        if "group_by" in args:
-            name = "summarize_jobs"
+        # “표로 보여줘”는 직전 통계의 조건을 그대로 사용한다. 표본이 없어도 유지한다.
+        tool = "summarize_jobs" if "group_by" in args else name
+        reply = _execute(tool, args, profile, job_id)
+        if reply["status"] in ("ok", "no_data"):
+            profile["_last_stats"] = args
+        return reply
+
     if name in ("save_profile", "search_jobs") and SAVE_ONLY.search("".join(message.split())):
         # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
         changes = args if name == "save_profile" else args.get("profile_update", {})
@@ -348,9 +371,7 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
             return reply
     else:
         reply = _execute(name, args, profile, job_id)
-    if name in ("get_skill_stats", "summarize_jobs") and reply["status"] in ("ok", "no_data"):
-        profile["_last_stats"] = args
-    # 점수, 통계, 로드맵은 서버가 계산한 결과를 그대로 보여 준다.
+    # 일반 검색과 공고 상세만 모델이 설명한다.
     if name in ("search_jobs", "get_job_detail") and reply["sources"]:
         reply["answer"] = explain_jobs(client, call, reply["sources"])
     return reply

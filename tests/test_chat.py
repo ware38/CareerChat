@@ -614,6 +614,19 @@ class ChatTest(unittest.TestCase):
         self.assertIn("서버 개발자 — 직무적합도 0%", reply["answer"])
         self.assertIn("관련 직무 · 직무적합도 50%", reply["answer"])
 
+    def test_related_ids_follow_only_displayed_cards_and_keep_tie_order(self):
+        self.jobs.search_jobs.return_value = [
+            dict(SOURCE, posting_job_id=jid, role=title)
+            for jid, title in [(8, "영업"), (9, "서버 개발자"), (6, "데이터 분석"), (3, "마케팅")]
+        ]
+        self.tool("search_jobs", filters={"role": "백엔드"}, use_profile=True, top_k=3)
+        reply = chat("백엔드 공고 3개 추천해줘", {"skills": ["SQL"]})
+        self.assertEqual(reply["search_context"]["ids"], [9, 8, 6])
+        self.assertEqual(reply["related_job_ids"], [8, 6])
+        self.assertIn("나머지 2건은 관련 직무", reply["answer"])
+        self.assertNotIn("마케팅", reply["answer"])
+        self.assertEqual(reply["answer"].count("관련 직무 · 직무적합도"), 2)
+
     def test_unrated_dba_follows_scored_related_jobs_even_at_zero(self):
         self.jobs.search_jobs.return_value = [
             dict(SOURCE, posting_job_id=i, role=role) for i, role in

@@ -165,13 +165,19 @@ def _matching(rows, kind, terms):
             yield dict(row, requirements=reqs)
 
 
+def statistics_rows(filters=None, *, sizes=False):
+    """숫자와 표에 같은 검색 조건과 직무군을 적용한다."""
+    scope = conditions(filters)
+    rows = candidates(scope, sizes=sizes)
+    return scope, statistics.for_role(rows, scope.get("role"))
+
+
 def get_skill_stats(skill: str, filters: dict | None = None, *, requirement_type=None) -> dict:
     filters = dict(filters or {})
     kind = filters.pop("kind", requirement_type)
     if kind not in (None, "required", "preferred"):
         raise ValueError("kind는 required 또는 preferred입니다.")
-    scope = conditions(filters)
-    rows = statistics.for_role(candidates(scope), scope.get("role"))
+    _, rows = statistics_rows(filters)
     key = statistics.keyword_key(skill)
     matched = statistics.frequencies(rows, [key], kind)[key]
     return dict(skill=skill, matched=matched, total=len(rows), rate=matched/len(rows) if rows else None)
@@ -211,12 +217,8 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
             + [q["evidence"] for q in r["requirements"]]).casefold()]
     if terms or requirement_type:
         rows = _matching(rows, requirement_type, terms)
-    ordered = similarity_order(rows)
     target = requested_role(role, query) if semantic else ""
-    if target:
-        # 먼저 후보 수를 자르면 기술·자격증만 일치하는 공고가 희망 직무를 밀어낸다.
-        # 두 그룹 안에서는 기존 유사도와 동점 순서를 유지한다.
-        ordered.sort(key=lambda row: not title_matches(target, row["role"]))
+    ordered = similarity_order(rows, role=target)
     # 맞춤 검색만 동일한 임베딩·정형 필터로 두 묶음을 추가 확보한다.
     # 처음 한 묶음에서 평가 가능한 공고가 충분하면 예비 후보를 채점하지 않는다.
     return ordered[:top_k * 3 if include_reserve else top_k]

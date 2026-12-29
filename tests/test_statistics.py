@@ -126,6 +126,16 @@ class StatisticsTests(unittest.TestCase):
         table = _summary(dict(group_by="role", skill="SQL"))["answer"]
         self.assertIn("| 백엔드 | 3 | SQL 2개(66.7%) |", table)
 
+    def test_legacy_kind_and_table_share_scope_without_changing_the_callers_filters(self):
+        filters = {"role": "백엔드", "kind": "preferred"}
+        single = jobs.get_skill_stats("SQL", filters)
+        table = _summary(dict(filters={"role": "백엔드"}, group_by="all",
+                              skill="SQL", requirement_type="preferred"))
+        self.assertEqual(filters, {"role": "백엔드", "kind": "preferred"})
+        self.assertEqual((single["matched"], single["total"]), (1, 1))
+        self.assertIn("| 전체 | 1 | SQL 1개(100.0%) |", table["answer"])
+        self.assertEqual(self.candidates.call_args_list[0], self.candidates.call_args_list[1])
+
     def test_company_size_excludes_only_unknown_sizes(self):
         answer = _summary(dict(group_by="company_size", skill="정보처리기사"))["answer"]
         self.assertTrue(self.candidates.call_args.kwargs["sizes"])
