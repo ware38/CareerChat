@@ -55,8 +55,10 @@ def profile_form(dialog):
         st.caption("저장하면 현재 대화와 새 대화에 적용돼요. 이전 대화는 당시 프로필을 유지해요.")
         major = st.text_input("전공", p["major"] or "", key=f"major-{version}")
         left, right = st.columns(2)
-        gpa = left.number_input("학점", 0.0, 5.0, p.get("gpa"), 0.1, key=f"gpa-{version}", placeholder="3.8")
-        scales = [4.5, 4.3, 4.0]
+        # 예전 기록에는 정수 학점이 있을 수 있다. 최소·최댓값과 자료형이 다르면 화면이 멈춘다
+        saved = float(p["gpa"]) if p.get("gpa") else None
+        gpa = left.number_input("학점", 0.0, 5.0, saved, 0.1, key=f"gpa-{version}", placeholder="3.8")
+        scales = [4.5, 4.3, 4.0, 5.0]
         scale = right.selectbox("만점", scales, key=f"scale-{version}",
                                 index=scales.index(p["gpa_scale"]) if p.get("gpa_scale") in scales else 0)
         career = st.selectbox("구분", ["선택 안 함", "신입", "경력"],
@@ -149,7 +151,7 @@ def show_turn(turn, dialog, latest):
             if plan["certificates"]:
                 show_certificates(plan["certificates"])
             if goal:
-                show_goal(turn, dialog, f"goal{len(dialog.turns)}-")
+                show_goal(turn, dialog, f"goal{len(dialog.turns)}-{st.session_state.form_version}-")
         elif reply["checks"]:
             show_checks(reply["checks"])
             if latest and dialog.job_id and st.button("이 공고의 준비 로드맵 보기"):

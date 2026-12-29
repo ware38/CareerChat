@@ -25,14 +25,25 @@ class ProgramsTest(unittest.TestCase):
 
     def test_부족한_요건을_많이_채우는_과정이_먼저다(self):
         rows = recommend(steps("SQL", "Python 활용 능력", "Tableau", "Excel"), "데이터 분석", today=TODAY)
-        self.assertEqual(rows[0][0]["name"], "코드잇 스프린트 데이터 분석가")
-        self.assertEqual(len(rows[0][1]), 4)
+        self.assertEqual((rows[0][0]["name"], len(rows[0][1])), ("아이티윌 데이터 분석 60기", 3))
 
-    def test_똑같이_맞으면_모집_중인_과정이_먼저다(self):
-        rows = recommend(steps("SQL"), "데이터 분석", today=TODAY)
-        self.assertIn("아이티윌", rows[0][0]["name"])
-        self.assertIn("**모집 중** (~2026.12.29)", describe(rows, TODAY))
-        self.assertNotIn("모집 중", describe(rows[:1], date(2026, 12, 30)))
+    def test_지금_지원할_수_있는_과정만_권한다(self):
+        later = date(2026, 12, 31)
+        names = [p["name"] for p, _ in recommend(steps("SQL"), "데이터 분석", career="경력", today=later)]
+        self.assertEqual(names, ["코드잇 스프린트 데이터 과학자"])
+        self.assertIn("**모집 중** (~2027.01.27)", describe(recommend(steps("SQL"), today=later), later))
+
+    def test_개강일만_알면_개강_전까지_권한다(self):
+        rows = recommend(steps("Spring"), career="경력", today=TODAY)
+        self.assertIn("2027.01.26 개강", describe(rows, TODAY))
+        started = date(2027, 1, 26)
+        self.assertIn("모집 종료", describe(recommend(steps("Spring"), career="경력", today=started), started))
+
+    def test_모집_중인_과정이_없으면_최근에_끝난_하나만_다음_기수로_안내한다(self):
+        rows = recommend(steps("알고리즘"), career="경력", today=TODAY)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("모집 종료 (~2026.11.09), 다음 기수 확인", describe(rows, TODAY))
+        self.assertEqual(recommend(steps("Swift"), career="경력", today=TODAY), [])  # 1년이 넘은 모집은 권하지 않는다
 
     def test_이미_시작한_과정은_모집_중으로_쓰지_않는다(self):
         rows = recommend(steps("포토샵"), today=TODAY)

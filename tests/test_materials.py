@@ -74,6 +74,21 @@ class MaterialsTest(unittest.TestCase):
         self.assertNotIn("고용24 자기소개서 작성 가이드", self.titles(found["서버 운영 경험"]))
         self.assertEqual(self.titles(found["실무 경험"])[0], "고용24 자기소개서 작성 가이드")
 
+    def test_프로그래밍_요건에_엑셀이나_다른_언어를_권하지_않는다(self):
+        class Same(FakeClient):
+            """모든 자료가 똑같이 가깝다고 답하는 가짜 임베딩."""
+            def create(self, model, input):
+                return NS(data=[NS(index=i, embedding=[1.0, 0.0]) for i, _ in enumerate(input)])
+        build(Same(), self.path)
+        found = search(["프로그래밍 언어 활용 능력", "C++ 개발 경험", "시스템 개발 경험", "Java 프로그래밍", "엑셀 활용"],
+                       Same(), top_k=20, path=self.path)
+        titles = {name: [m["title"] for _, m in rows] for name, rows in found.items()}
+        self.assertEqual(titles["프로그래밍 언어 활용 능력"][0], "파이썬 자습서")
+        self.assertEqual((titles["C++ 개발 경험"], titles["Java 프로그래밍"][0]), ([], "Dev.java 학습"))
+        for name in ("프로그래밍 언어 활용 능력", "시스템 개발 경험"):
+            self.assertFalse([t for t in titles[name] if "Excel" in t or "마케팅" in t])
+        self.assertIn("Excel", titles["엑셀 활용"][0])
+
     def test_의미_검색이_놓친_말은_별칭으로_찾는다(self):
         found = search(["형상관리 도구 사용", "인프라 구축 및 운영", "캠페인 운영 경험", "데이터 추출 및 가공"])
         self.assertEqual([self.titles(r)[0].split()[0] for r in found.values()], ["Pro", "AWS", "Google", "pandas"])

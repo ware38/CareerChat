@@ -169,6 +169,18 @@ class DialogTest(unittest.TestCase):
         self.dialog.reset()
         self.assertEqual(self.dialog.goal, 80)
 
+    def test_바꾼_목표가_저장과_복원에_남는다(self):
+        import json
+        from frontend.history import empty, restore, snapshot
+        self.dialog.ask("공고 추천해줘")
+        book = empty()
+        snapshot(book, self.dialog)
+        self.dialog.goal = 95
+        snapshot(book, self.dialog)
+        self.dialog.reset()
+        restore(self.dialog, json.loads(json.dumps(book)))
+        self.assertEqual((self.dialog.goal, len(book["chats"])), (95, 1))
+
     def test_새_대화는_모두_지운다(self):
         self.dialog.ask("공고 추천해줘")
         self.dialog.profile = dict(self.dialog.profile, skills=["SQL"])

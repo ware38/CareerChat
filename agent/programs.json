@@ -3,6 +3,115 @@
   "programs": [
     {
       "kind": "부트캠프",
+      "name": "코드잇 스프린트 데이터 과학자",
+      "url": "https://sprint.codeit.kr/admissions/859",
+      "recruit": [
+        null,
+        "2027-01-27"
+      ],
+      "period": [
+        "2027-02-03",
+        "2027-07-30"
+      ],
+      "learn": "SQL, Python, 통계, 머신러닝, 딥러닝(PyTorch)",
+      "who": "국민내일배움카드 소지자, 온라인·강남 병행",
+      "topics": [
+        "SQL",
+        "Python",
+        "파이썬",
+        "pandas",
+        "PyTorch",
+        "통계",
+        "데이터 분석",
+        "데이터분석",
+        "데이터 시각화",
+        "머신러닝",
+        "딥러닝",
+        "A/B 테스트",
+        "데이터 사이언스"
+      ]
+    },
+    {
+      "kind": "부트캠프",
+      "name": "kt cloud 클라우드 인프라 6기",
+      "url": "https://linkareer.com/activity/367033",
+      "recruit": [
+        "2026-11-25",
+        "2027-01-12"
+      ],
+      "period": [
+        "2027-01-12",
+        "2027-08-03"
+      ],
+      "learn": "서버·네트워크, AWS·Azure, Docker·Kubernetes, Terraform, CI/CD",
+      "who": "공식 안내에서 확인, 온라인",
+      "topics": [
+        "클라우드",
+        "인프라",
+        "서버",
+        "네트워크",
+        "AWS",
+        "Azure",
+        "Docker",
+        "도커",
+        "Kubernetes",
+        "쿠버네티스",
+        "Terraform",
+        "CI/CD",
+        "DevOps"
+      ]
+    },
+    {
+      "kind": "부트캠프",
+      "name": "중앙정보기술인재개발원 AI/AX 서비스 풀스택(Spring AI)",
+      "url": "https://choongang.co.kr/main.do",
+      "recruit": [
+        null,
+        null
+      ],
+      "period": [
+        "2027-01-26",
+        null
+      ],
+      "learn": "Spring AI를 활용한 웹 풀스택 개발",
+      "who": "공식 안내에서 확인",
+      "topics": [
+        "Java",
+        "자바",
+        "Spring",
+        "스프링",
+        "웹 개발",
+        "웹 서비스",
+        "풀스택",
+        "백엔드",
+        "프론트엔드"
+      ]
+    },
+    {
+      "kind": "인턴",
+      "name": "한국토지주택공사(LH) 2027년 체험형 청년인턴",
+      "url": "https://www.outsourcing.co.kr/news/articleView.html?idxno=204699",
+      "recruit": [
+        "2026-12-28",
+        "2027-01-06"
+      ],
+      "period": [
+        null,
+        null
+      ],
+      "learn": "사무 719명, 기술 61명",
+      "who": "만 18~34세, 학력 무관",
+      "topics": [
+        "공기업",
+        "공공기관",
+        "사무",
+        "행정",
+        "토목",
+        "건축"
+      ]
+    },
+    {
+      "kind": "부트캠프",
       "name": "삼성청년SW·AI아카데미(SSAFY) 17기",
       "topics": [
         "알고리즘",

@@ -10,11 +10,14 @@ import math
 import re
 from pathlib import Path
 
+from rag.skill_match import requirement
 from rag.vectors import embed as embed_texts, model_name, validate_vector
 
 HERE = Path(__file__).parent
 MATERIALS = json.loads((HERE / "materials.json").read_text(encoding="utf-8"))
 VECTOR_FILE = HERE / "materials_vectors.json"
+# 개발 업무 요건에는 사무·마케팅 자료를 뜻이 비슷하다는 이유로 권하지 않는다
+IT_WORK = re.compile(r"프로그래밍|프로그래머|코딩|개발|소프트웨어|알고리즘|서버|시스템|인프라|데이터|네트워크|(?<![A-Za-z])(?:SW|IT|API|DB|AI)(?![A-Za-z])", re.I)
 MIN_SCORE = 0.31  # 역량 20개로 비교해 정한 값. 이보다 낮으면 추천하지 않는다
 
 
@@ -61,6 +64,21 @@ def _mentions(item, name):
                for t in item["topics"] + item.get("aliases", []))
 
 
+def _rank(item, name, score=None):
+    """이 요건에 권할 만한 자료면 순위(주제어 2, 별칭 1, 의미 0), 아니면 None."""
+    if _mentions(dict(topics=item["topics"]), name):
+        return 2
+    # 특정 기술을 요구하면 그 기술을 다루는 자료만 쓴다. C++ 요건에 파이썬을, 프로그래밍 요건에 엑셀을 권하지 않는다.
+    need = requirement(name.casefold()).skills
+    if need and not need & requirement(" / ".join([_text(item), *item.get("aliases", [])]).casefold()).skills:
+        return None
+    if _mentions(item, name):
+        return 1
+    if score is None or score < MIN_SCORE or item.get("exact_only"):
+        return None
+    return 0 if item.get("it") or not IT_WORK.search(name) else None
+
+
 def search(names, client=None, top_k=1, path=VECTOR_FILE):
     """역량 이름마다 [(점수, 자료)]. 벡터를 쓸 수 없으면 주제어가 일치하는 자료만 돌려준다."""
     vectors = _load(path) if client and names else None
@@ -71,15 +89,16 @@ def search(names, client=None, top_k=1, path=VECTOR_FILE):
         except Exception as error:  # 검색이 실패해도 로드맵은 보여준다
             print(f"[자료 검색 실패] {type(error).__name__}")
     if not queries or len(queries[0]) != len(vectors[0]):
-        return {name: [(None, m) for m in MATERIALS if _mentions(m, name)][:top_k] for name in names}
+        queries = [None] * len(names)
 
     found = {}
     for name, query in zip(names, queries, strict=True):
-        scored = [(_cosine(query, v), m) for v, m in zip(vectors, MATERIALS, strict=True)]
+        rows = [(None if query is None else _cosine(query, v), m)
+                for v, m in zip(vectors if query is not None else MATERIALS, MATERIALS, strict=True)]
+        ranked = [(_rank(m, name, score), score, m) for score, m in rows]
         # 이름이 정확히 나온 자료를 먼저, 그다음 의미가 가까운 순서로 고른다.
-        scored.sort(key=lambda s: (_mentions(s[1], name), s[0]), reverse=True)
-        found[name] = [(score, m) for score, m in scored if _mentions(m, name)
-                       or score >= MIN_SCORE and not m.get("exact_only")][:top_k]
+        ranked = sorted((r for r in ranked if r[0] is not None), key=lambda r: (r[0], r[1] or 0), reverse=True)
+        found[name] = [(score, m) for _, score, m in ranked][:top_k]
     return found
 
 
