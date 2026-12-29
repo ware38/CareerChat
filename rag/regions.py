@@ -61,23 +61,3 @@ def matches(location, region):
             if term and city.startswith(tuple(GROUPS.get(term, [term]))):
                 return True
     return False
-
-
-def simple_search(text):
-    """지역·전형·고용형태만 명시한 검색. 직무나 추가 조건이 있으면 Tool Calling에 맡긴다."""
-    text = region_text(text)
-    found = AREA.findall(text)
-    if not found or not re.search("공고|채용|찾아|검색|추천|보여", text):
-        return None
-    rest = AREA.sub(" ", text)
-    filters = {"location": ", ".join(dict.fromkeys(found))}
-    for key, pattern in (("career", "신입|경력직?"), ("employment_type", "정규직|계약직|인턴")):
-        values = re.findall(pattern, rest)
-        if len(values) > 1:
-            return None
-        if values:
-            filters[key] = values[0].replace("경력직", "경력")
-            rest = rest.replace(values[0], " ")
-    if re.sub(r"[\s,.?!·/]|에서|근무|지역|쪽|공고|채용|모집|일자리|검색|추천|찾아|보여|알려|주세요|줘요?|해|를|을|만|좀|또는|이나|과|와", "", rest):
-        return None
-    return filters

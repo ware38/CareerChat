@@ -1,6 +1,7 @@
 """A 담당 검색·상세·통계. 키워드 또는 선택적 코사인 유사도 검색."""
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
@@ -110,20 +111,47 @@ def candidates(filters, *, source="supabase", vector=None, sizes=False):
         return rows
 
 
-def get_skill_stats(skill: str, filters: dict | None = None) -> dict:
+def _mentions(req, term):
+    key = skill_key(term)
+    if any(skill_key(tag) == key for tag in req.get("keywords", [])):
+        return True
+    # 원문에서 줄바꿈이 들어간 자격증도 찾되 SQL과 MySQL, SQLD는 구분한다.
+    pattern = re.escape(key).replace(r"\ ", r"\s+")
+    if re.fullmatch("[가-힣]+", key):
+        pattern = r"\s*".join(key)
+    else:
+        pattern = r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9])"
+    return bool(re.search(pattern, req["evidence"], re.I))
+
+
+def _matching(rows, kind, terms):
+    if kind not in (None, "required", "preferred"):
+        raise ValueError("지원하지 않는 요건 구분")
+    for row in rows:
+        reqs = [r for r in row["requirements"] if not kind or r["kind"] == kind]
+        if terms:
+            # 같은 포지션에서 모든 지정 항목을 확인한 뒤 해당 근거만 반환한다.
+            matches = [[r for r in reqs if _mentions(r, word)] for word in terms]
+            if not all(matches):
+                continue
+            reqs = [r for r in reqs if any(r in group for group in matches)]
+        if reqs:
+            yield dict(row, requirements=reqs)
+
+
+def get_skill_stats(skill: str, filters: dict | None = None, *, requirement_type=None) -> dict:
     filters = dict(filters or {})
-    kind = filters.pop("kind", None)
+    kind = filters.pop("kind", requirement_type)
     if kind not in (None, "required", "preferred"):
         raise ValueError("kind는 required 또는 preferred입니다.")
     scope = conditions(filters)
     rows = statistics.for_role(candidates(scope), scope.get("role"))
-    key = skill_key(skill)
-    matched = sum(key in statistics.keywords(row, [kind] if kind else []) for row in rows)
+    matched = sum(1 for _ in _matching(rows, kind, [skill]))
     return dict(skill=skill, matched=matched, total=len(rows), rate=matched/len(rows) if rows else None)
 
 
 def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
-                source="supabase", vectorize=None, targets=()):
+                source="supabase", vectorize=None, targets=(), requirement_type=None, terms=()):
     """채팅과 팀 API가 공유하는 검색. 번호 선택 시 검색 순위 대신 선택 순서를 보존한다."""
     if type(top_k) is not int or not 1 <= top_k <= 20:
         raise ValueError("top_k는 1~20")
@@ -132,7 +160,7 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
     profile = profile or {}
     vector = None
     if semantic and not targets:
-        skills = (profile.get("skills") or []) + (profile.get("certificates") or [])
+        skills = [] if terms or requirement_type else (profile.get("skills") or []) + (profile.get("certificates") or [])
         text = embedding_query(role, query, skills)
         if text:
             vector = (vectorize or vectors.query_vector)(text)
@@ -150,18 +178,24 @@ def search_rows(query, filters=None, top_k=5, *, profile=None, semantic=True,
         rows = [r for r in rows if keyword in " ".join(
             [str(r[k]) for k in FIELDS | {"company"} if r.get(k)]
             + [q["evidence"] for q in r["requirements"]]).casefold()]
+    if terms or requirement_type:
+        rows = _matching(rows, requirement_type, terms)
     return similarity_order(rows)[:top_k]
 
 
 def search_jobs(query: str, filters: dict | None = None, top_k: int = 5,
-                *, profile: dict | None = None, semantic: bool = True) -> list[dict]:
+                *, profile: dict | None = None, semantic: bool = True,
+                certificates=None, skills=None, requirement_type=None) -> list[dict]:
     """팀 연동용 Source 목록. 상세 요건은 선택한 ID로 다시 조회한다."""
-    rows = search_rows(query, filters, top_k, profile=profile, semantic=semantic)
+    terms = [*(certificates or []), *(skills or [])]
+    rows = search_rows(query, filters, top_k, profile=profile, semantic=semantic,
+                       terms=terms, requirement_type=requirement_type)
     for row in rows:
         requirements = row.pop("requirements")
         best = row.pop("best")
-        if row["similarity"] is None:
-            row.pop("similarity")
+        if row["similarity"] is None or terms or requirement_type:
+            if row["similarity"] is None:
+                row.pop("similarity")
             # 원문 내부의 줄바꿈과 실제 요건 사이의 구분을 분리한다.
             labels = {"required": "필수", "preferred": "우대"}
             row["excerpt"] = "\n".join(

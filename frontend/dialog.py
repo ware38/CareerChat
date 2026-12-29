@@ -4,7 +4,6 @@
 """
 import re
 
-from rag.regions import simple_search
 
 EMPTY_PROFILE = dict(major=None, gpa=None, gpa_scale=None, career=None, experience_years=None,
                      skills=[], certificates=[], projects=[], preferences={})
@@ -76,11 +75,6 @@ class Dialog:
             profile = dict(profile, career=self.search_career)
         if action == "analyze" and self.job_id is not None:
             return self.analyze(self.job_id, profile)
-        if not action and not number and not self.profile.get("_learning"):
-            extra = self._extra_search(message, turn)
-            if extra is not None:
-                return extra
-
         # 상담 중인 답변("준비한 적 없어요" 등)과 공고를 찾기 전의 막연한 질문은 B의 상담에 맡긴다.
         counseling = self.profile.get("_learning", {}).get("stage") in ASKING or not (self.jobs or self.job_id)
         if action == "roadmap" or (ROADMAP.search(message) and not counseling and not (SEARCH.search(message) and self.job_id is None)):
@@ -94,40 +88,18 @@ class Dialog:
             return dict(turn["analysis"], status=turn["plan"]["status"], answer=turn["plan"]["answer"])
 
         reply = self.chat(message, self.profile, self.job_id)
-        self._remember(reply, message)
+        if "references" in reply:
+            turn["references"] = reply.pop("references")
+        self._remember(reply)
         return reply
 
-    def _extra_search(self, message, turn):
-        """추천 목록을 바꾸지 않고 직무별 통계와 참고용 발췌 자료를 조회한다."""
-        from rag import statistics
-        from rag.chat.intent import offline_plan, reference_role
-        if statistics.requested(message) and re.search(r"별|순위|자주|많이|통계표|분포", message):
-            from rag.jobs import candidates
-            from rag.recommend import conditions
-            plan = offline_plan(message)
-            filters = conditions({k: plan[k] for k in ("role", "region", "employment", "track", "years") if k in plan})
-            rows = candidates(filters, sizes=statistics.by_size(message))
-            return notice(statistics.summarize(rows, message, filters), "ok")
-        if self.job_id is not None or statistics.requested(message):
-            return None
-        role = reference_role(message, self.profile.pop("_reference_role", ""))
-        if role:
-            from rag.chat.answers import reference_reply
-            from rag.skill_evidence import search_skill_evidence
-            result = reference_reply(message, role, search_skill_evidence)
-            if result:
-                self.profile["_reference_role"] = role
-                turn["references"] = result["sources"]
-                return notice(result["answer"], "ok")
-        return None
-
-    def _remember(self, reply, message):
+    def _remember(self, reply):
         """화면에 새 목록이 나왔으면 순서와 서버 ID를, 한 건을 분석했으면 그 포지션을 기억한다."""
         ids = [s["posting_job_id"] for s in reply["sources"]]
         if len(ids) == 1 and reply["checks"]:
             self.job_id = ids[0]
         elif ids and ids != [self.job_id]:
             self.jobs, self.job_id = list(reply["sources"]), None
-            self.search_career = (simple_search(message) or {}).get("career")
+            self.search_career = reply.get("search_career")
         elif reply["status"] == "no_data" and self.job_id is None:
             self.jobs = []

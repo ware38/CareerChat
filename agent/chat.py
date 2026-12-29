@@ -3,12 +3,13 @@ import json
 import logging
 import re
 
+from pydantic import ValidationError
+
 from agent import learning
 from agent.analysis import analyze_skills, get_job_detail, make_reply
 from agent.llm import MODEL, get_client
 from agent.profile import describe_search, personalized_search, remember
-from agent.tools import FUNCTION_TOOLS, TOOLS
-from rag.regions import AREA, GROUPS, region_text, simple_search
+from agent.tools import FUNCTION_TOOLS, TOOLS, tool_args
 
 
 INSTRUCTIONS = """한국어 취업 상담사다. 사용자 요청을 처리할 도구 하나를 호출한다.
@@ -24,7 +25,17 @@ search_jobs의 profile_update에 새 사실을 함께 담는다. 일회성 검�
 공고를 찾거나 추천해 달라면 search_jobs를 호출한다. 직무와 기술이 동시에 나오면
 직무명은 filters.role에 질문 그대로, 기술·업무는 query에 각각 빠짐없이 넣는다.
 직무에 접미사를 붙이지 않는다. 예: '서비스 기획'은 '서비스 기획자'로 바꾸지 않는다.
-수도권, 충청권, 영남, 호남 같은 권역은 filters.location에 원문 그대로 넣는다. 지역은 query나 role에 넣지 않는다.
+여러 지역은 filters.locations 배열을 사용한다. 서울경기권은 ["서울","경기"], 수도권은 ["서울","경기","인천"]이다.
+단일 지역 또는 권역은 filters.location에 쓴다. 지역과 전형은 query, role에 넣지 않는다.
+업무·직무는 의미 검색한다. 기술·자격증을 명시한 공고만 요구하면 search_jobs의 skills, certificates 배열로 정확히 찾는다.
+필수는 requirement_type="required", 우대는 "preferred"로 구분하며 구분이 없으면 생략한다.
+예: '정보처리기사가 있으면 우대사항이 되는 공고 찾아줘' → search_jobs({"certificates":["정보처리기사"],"requirement_type":"preferred"})
+예: 'SQL을 필수로 요구하는 백엔드 공고' → search_jobs({"filters":{"role":"백엔드"},"skills":["SQL"],"requirement_type":"required"})
+이때 정확히 찾는 단어를 query에 반복하지 않는다. 가정한 보유 여부는 프로필에 저장하지 않는다.
+보유 역량을 활용하는 맞춤 추천은 use_profile=true와 profile_update를 사용하며 공고의 필수 필터로 강제하지 않는다.
+예: '정보처리기사 우대 비율' → get_skill_stats({"skill":"정보처리기사","requirement_type":"preferred"})
+직무별·기업 규모별 비교, 기술 순위는 summarize_jobs. 직무의 역량·자격증 예시를 묻는 경우 find_references.
+공고의 요건을 검색할 때는 find_references 대신 search_jobs를 사용한다.
 전체 공고, 지역만, 전형만을 요청해도 직무를 되묻지 말고 바로 search_jobs를 호출한다.
 예: '경력직 모집 공고 보여줘' → search_jobs({"filters":{"career":"경력"}})
 조건을 임의로 추가하지 않는다. SQL만 말하면 query='SQL'이다. 기술로부터 직무나 업종을 추측하지 않는다.
@@ -55,14 +66,28 @@ def _statistics(args):
     if total == 0:
         return make_reply("no_data", "조건에 맞는 검수 포지션이 없어 비율을 계산할 수 없습니다.", stats=stats)
 
-    conditions = ", ".join((args.get("filters") or {}).values())
+    conditions = ", ".join(map(str, (args.get("filters") or {}).values()))
+    label = {"preferred": "우대", "required": "필수"}.get(args.get("requirement_type"), "필수 또는 우대")
     scope = f"{conditions} 조건의 " if conditions else "전체 "
     answer = (
         f"{scope}검수 포지션 {total}건 중 {matched}건({stats['rate']:.1%})에서 "
-        f"{skill}을 필수 또는 우대 요건으로 언급했습니다. "
+        f"{label} 요건에 ‘{skill}’ 문구가 있습니다. "
         "같은 포지션에서 여러 번 언급해도 한 건으로 셉니다."
     )
     return make_reply("ok", answer, stats=stats)
+
+
+def _summary(args):
+    from rag import statistics
+    from rag.jobs import candidates
+    from rag.recommend import conditions
+
+    filters = conditions(args.get("filters"))
+    group = {"role": "직무별", "company_size": "기업 규모별", "all": "전체"}[args["group_by"]]
+    kind = {"preferred": "우대", "required": "필수"}.get(args.get("requirement_type"), "")
+    subject = args.get("skill") or ("자격증" if args["certificates_only"] else "기술")
+    rows = candidates(filters, sizes=args["group_by"] == "company_size")
+    return make_reply("ok", statistics.summarize(rows, f"{group} {kind} {subject}", filters))
 
 
 def _execute(name, args, profile, job_id):
@@ -70,11 +95,17 @@ def _execute(name, args, profile, job_id):
     if name == "search_jobs":
         from rag.jobs import search_jobs
 
-        hits = search_jobs(**args, profile=learning.public_profile(profile))
+        scope = learning.public_profile(profile)
+        if not args.get("query") and not args.get("filters", {}).get("role"):
+            scope = {k: scope[k] for k in ("career", "experience_years") if k in scope}
+        hits = search_jobs(**args, profile=scope)
         if not hits:
             scope = describe_search(args)
-            return make_reply("no_data", f"조건에 맞는 채용공고를 찾지 못했습니다.\n{scope}".strip())
+            return make_reply("no_data", f"조건에 맞는 채용공고를 찾지 못했습니다.\n{scope}\n지역이나 요건 범위를 넓혀서 다시 검색해 볼까요?".strip())
         return make_reply("ok", f"채용 포지션 {len(hits)}건을 찾았습니다.", hits)
+
+    if name == "summarize_jobs":
+        return _summary(args)
 
     if name == "get_skill_stats":
         return _statistics(args)
@@ -120,25 +151,38 @@ def _chat(client, message, profile, job_id, personal_request, study):
                       "학습 의사만 표현한 경우 query는 빈 문자열이다. 'SQL부터 공부하고 싶다'의 query는 'SQL'이다. "
                       "희망 직무가 없으면 추측하지 않는다. 근무조건은 profile_update에 넣는다.")
     inputs = [{"role": "user", "content": message}]
-    response = client.responses.create(
-        model=MODEL, instructions=INSTRUCTIONS + "\n" + selection, input=inputs,
-        tools=FUNCTION_TOOLS, parallel_tool_calls=False, store=False,
-        tool_choice={"type": "function", "name": "search_jobs"} if personal_request else "auto",
-    )
-    calls = [item for item in response.output if item.type == "function_call"]
-    if response.status != "completed":
-        return make_reply("error", "질문을 끝까지 처리하지 못했습니다. 다시 질문해 주세요.")
-    if not calls and response.output_text.strip():
-        return make_reply("ok", response.output_text.strip())
-    if len(calls) != 1 or calls[0].name not in TOOLS:
-        return make_reply("error", "요청할 기능을 확인하지 못했습니다. 질문을 구체적으로 적어 주세요.")
-
-    call = calls[0]
-    _, schema = TOOLS[call.name]
-    try:
-        args = schema.model_validate_json(call.arguments).model_dump(exclude_none=True)
-    except ValueError:
-        return make_reply("error", "조회 조건을 읽지 못했습니다. 조건을 구체적으로 적어 주세요.")
+    if profile.get("_reference_role") and job_id is None:
+        inputs.insert(0, {"role": "user", "content": "이전 참고 직무 " + profile["_reference_role"]})
+    instructions = INSTRUCTIONS + "\n" + selection
+    choice = {"type": "function", "name": "search_jobs"} if personal_request else "auto"
+    for attempt in range(2):
+        response = client.responses.create(
+            model=MODEL, instructions=instructions, input=inputs, tools=FUNCTION_TOOLS,
+            parallel_tool_calls=False, store=False, tool_choice=choice,
+        )
+        calls = [item for item in response.output if item.type == "function_call"]
+        if response.status != "completed":
+            return make_reply("error", "질문을 끝까지 처리하지 못했습니다. 다시 질문해 주세요.")
+        if not calls and response.output_text.strip():
+            return make_reply("ok", response.output_text.strip())
+        if len(calls) != 1 or calls[0].name not in TOOLS:
+            return make_reply("error", "요청할 기능을 확인하지 못했습니다. 질문을 구체적으로 적어 주세요.")
+        call = calls[0]
+        try:
+            args = tool_args(call)
+            break
+        except ValidationError as exc:
+            if call.name not in ("search_jobs", "get_skill_stats", "summarize_jobs"):
+                return make_reply("error", "요청 내용을 확인하지 못했어요. 다시 말씀해 주세요.")
+            if attempt:
+                return make_reply("error", "어떤 조건으로 찾을까요? 희망 직무나 자격증 이름과 필수·우대 여부를 알려 주세요.")
+            # 조회나 프로필 변경 전에 한 번만 교정한다. 입력값과 오류 원문은 기록하지 않는다.
+            problems = [{"field": list(e["loc"]), "type": e["type"]}
+                        for e in exc.errors(include_input=False, include_context=False)]
+            inputs = [*inputs, *response.output, dict(type="function_call_output", call_id=call.call_id,
+                      output=json.dumps({"validation_errors": problems}, ensure_ascii=False))]
+            choice = {"type": "function", "name": call.name}
+            instructions += "\n직전 인자 검증에 실패했다. 원래 조건을 보존하고 도구 규격에 맞게 한 번만 교정한다."
 
     name = call.name
     personal = False
@@ -161,26 +205,31 @@ def _chat(client, message, profile, job_id, personal_request, study):
         if personal:
             remember(profile, changes, message)
             args = personalized_search(args, profile, changes)
+            criteria = any(args.get(k) for k in ("query", "filters", "skills", "certificates", "requirement_type"))
             if study:
-                if not args["query"] and not args["filters"]:
+                if not criteria:
                     return learning.ask_condition(profile)
                 return learning.explore(profile, args)
             if learning.only_conditions(profile) and not re.search("공고|추천|찾아|검색|지원|채용", message):
                 return learning.ask_goal(profile)
-            if not args["query"] and not args["filters"]:
+            if not criteria:
                 profile["_asking_interest"] = True
                 return make_reply("ok", ASK_INTEREST)
         profile.pop("_asking_interest", None)
         profile.pop("_learning", None)
 
-    if name in ("search_jobs", "get_skill_stats"):
-        areas = AREA.findall(region_text(message))
-        if (any(a in GROUPS for a in areas)
-                and not re.search("제외|말고|빼고|우선|선호|가능하면|가급적|아닌|상관없", message)):
-            args.setdefault("filters", {})["location"] = ", ".join(dict.fromkeys(areas))
-            if name == "search_jobs":
-                args["query"] = AREA.sub("", region_text(args["query"])).strip()
+    if name == "find_references":
+        from rag.chat.answers import reference_reply
+        from rag.skill_evidence import search_skill_evidence
+        result = reference_reply(message, args["role"], search_skill_evidence)
+        if not result:
+            return make_reply("no_data", "해당 직무에 대한 참고 문구를 찾지 못했어요.")
+        profile["_reference_role"] = args["role"]
+        return dict(make_reply("ok", result["answer"]), references=result["sources"])
+
     reply = _execute(name, args, profile, job_id)
+    if name == "search_jobs" and reply["sources"] and args.get("filters", {}).get("career"):
+        reply["search_career"] = args["filters"]["career"]
     # 판정과 통계는 Python이 계산한 답을 그대로 보여 준다.
     if name not in ("search_jobs", "get_job_detail") or not reply["sources"]:
         return reply
@@ -211,18 +260,6 @@ def chat(message: str, profile: dict, posting_job_id: int | None = None) -> dict
 
     try:
         message = message.strip()
-        filters = simple_search(message)
-        if filters:
-            profile.pop("_learning", None)
-            profile.pop("_asking_interest", None)
-            args = {"filters": {**(profile.get("required_filters") or {}), **filters},
-                    "query": "", "top_k": 5}
-            # 이 경로는 업무 검색어가 없으므로 프로필 벡터 없이 정형 조건만 조회한다.
-            scope = {k: profile.get(k) for k in ("career", "experience_years")}
-            reply = _execute("search_jobs", args, scope, posting_job_id)
-            if reply["sources"]:
-                reply["answer"] = " · ".join(args["filters"].values()) + " 조건으로 " + reply["answer"]
-            return reply
         followup = learning.continue_learning(message, profile, posting_job_id)
         if followup is not None:
             return followup

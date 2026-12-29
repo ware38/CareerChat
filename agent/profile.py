@@ -1,7 +1,7 @@
 """같은 대화에서 화면이 넘겨주는 profile 딕셔너리만 사용한다."""
 import re
 
-from agent.tools import Filters
+from agent.tools import LookupFilters
 
 
 def _is_required(message, value):
@@ -62,8 +62,11 @@ def personalized_search(args, profile, changes=None):
             if key in current and current[key] in preferences.get(key, []):
                 current.pop(key)
     filters.update(current)
-    filters = Filters.model_validate(filters).model_dump(exclude_none=True)
+    filters = LookupFilters.model_validate(filters).model_dump(exclude_none=True)
 
+    if args.get("certificates") or args.get("skills") or args.get("requirement_type"):
+        # 공고에 명시된 요건 검색에는 프로필을 임베딩 검색어로 추가하지 않는다.
+        return dict(args, filters=filters)
     terms = [args.get("query", "")]
     for key, choices in preferences.items():
         if key not in filters and isinstance(choices, list):
@@ -86,7 +89,11 @@ def personalized_search(args, profile, changes=None):
 
 def describe_search(args):
     filters = args.get("filters", {})
-    required = [value for key, value in filters.items() if key != "role"]
+    required = [str(value) for key, value in filters.items() if key != "role"]
+    required.extend(args.get("certificates", []))
+    required.extend(args.get("skills", []))
+    if args.get("requirement_type"):
+        required.append("우대" if args["requirement_type"] == "preferred" else "필수")
     terms = " ".join(filter(None, [filters.get("role"), args.get("query")]))
     lines = []
     if required:

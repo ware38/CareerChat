@@ -56,10 +56,12 @@ class ChatTest(unittest.TestCase):
     def answer(self, text):
         self.outputs.append(SimpleNamespace(status="completed", output=[], output_text=text))
 
-    def test_regional_search_without_model(self):
+    def test_regional_search_uses_tool_without_profile_embedding(self):
+        self.tool("search_jobs", filters={"location":"수도권", "career":"신입"})
+        self.answer("신입 검색 결과")
         reply = chat("수도권 신입 공고 찾아줘", {"skills": ["Python"]})
         self.assertEqual(reply["status"], "ok")
-        self.factory.assert_not_called()
+        self.factory.assert_called_once()
         args = self.jobs.search_jobs.call_args.kwargs
         self.assertEqual(args["filters"], {"location": "수도권", "career": "신입"})
         self.assertEqual(args["query"], "")
@@ -75,13 +77,13 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(args["query"], "Java")
 
     def test_seoul_gyeonggi_search(self):
-        from rag.regions import matches, simple_search
+        from rag.regions import matches, region_text
 
         for location in ("서울경기권", "서울경기", "서울 경기권", "서울·경기", "서울과 경기", "서울/경기도"):
             self.assertTrue(matches("서울 금천구", location))
             self.assertTrue(matches("경기 성남시 분당구", location))
             self.assertFalse(matches("인천 연수구", location))
-            self.assertEqual(simple_search(location + " 신입 공고 찾아줘")["location"], "서울경기권")
+            self.assertEqual(region_text(location), "서울경기권")
         self.tool("search_jobs", query="백엔드", filters={"location": "서울경기", "career": "신입"})
         self.answer("공고 목록")
         reply = chat("서울경기권 백엔드 신입 공고 찾아줘", {})
@@ -470,6 +472,42 @@ class ChatTest(unittest.TestCase):
         self.assertIn("신입", reply["answer"])
         self.roadmap.build_roadmap.assert_not_called()
 
+    def test_correct_invalid_certificate_search_once(self):
+        self.tool("search_jobs", certificate="정보처리기사")
+        self.tool("search_jobs", certificates=["정보처리기사"], requirement_type="preferred")
+        self.answer("우대 공고입니다.")
+        profile = {}
+        r = chat("정보처리기사가 있으면 우대사항이 되는 공고 찾아줘", profile)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(profile, {})
+        self.assertIn("validation_errors", self.requests[1]["input"][-1]["output"])
+        self.jobs.search_jobs.assert_called_once_with(query="", top_k=5, profile={},
+            certificates=["정보처리기사"], requirement_type="preferred")
+
+    def test_two_invalid_calls_do_not_touch_profile_or_database(self):
+        for _ in range(2):
+            self.tool("search_jobs", requirement_type="other", profile_update={"skills": ["SQL"]})
+        profile = {}
+        reply = chat("공고 찾아줘", profile)
+        self.assertEqual(reply["status"], "error")
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(profile, {})
+        self.jobs.search_jobs.assert_not_called()
+
+    def test_multi_region_and_experience(self):
+        self.tool("search_jobs", filters={"locations": ["서울", "경기"], "experience_years": 1.5, "role":"백엔드"})
+        self.answer("검색 결과입니다.")
+        chat("서울경기권 백엔드 경력 1.5년 공고 찾아줘", {})
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"],
+                         {"location":"서울경기권", "role":"백엔드", "experience_years":1.5})
+
+    def test_filtered_statistics(self):
+        self.tool("get_skill_stats", skill="정보처리기사", requirement_type="preferred")
+        self.jobs.get_skill_stats.return_value = dict(skill="정보처리기사", total=10, matched=2, rate=.2)
+        r = chat("정보처리기사를 우대하는 공고 비율은?", {})
+        self.assertIn("우대 요건", r["answer"])
+        self.jobs.get_skill_stats.assert_called_once_with(skill="정보처리기사", requirement_type="preferred")
+
     def test_statistics(self):
         self.tool("get_skill_stats", skill="SQL", filters={"location": "서울"})
         stats = {"skill": "SQL", "matched": 1, "total": 4, "rate": 0.25}
@@ -497,6 +535,8 @@ class ChatTest(unittest.TestCase):
                            ("get_skill_stats", {"skill": " "})]:
             with self.subTest(name=name, args=args):
                 self.tool(name, **args)
+                if name in ("search_jobs", "get_skill_stats"):
+                    self.tool(name, **args)
                 self.assertEqual(chat("공고 관련 질문", {}, 42)["status"], "error")
         self.jobs.search_jobs.assert_not_called()
         self.jobs.get_job_detail.assert_not_called()

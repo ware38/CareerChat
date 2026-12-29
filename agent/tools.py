@@ -1,5 +1,5 @@
 """LLM이 요청할 수 있는 함수와 인자. 기존 프로필과 직무 ID는 화면에서 받는다."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -41,21 +41,80 @@ class ProfileUpdate(Arguments):
     preferences: Filters | None = Field(default=None, description="희망 직무나 선호 조건. 필수가 아닌 조건")
 
 
-class Search(Arguments):
+Term = Annotated[str, Field(min_length=1, max_length=100)]
+Kind = Literal["required", "preferred"]
+
+
+class LookupFilters(Filters):
+    locations: list[Term] | None = Field(None, min_length=1, max_length=20, description="여러 지역 중 한 곳이라도 허용. 예: 서울, 경기")
+    experience_years: float | None = Field(None, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if self.locations and self.location:
+            raise ValueError("location과 locations 중 하나만 지정하세요")
+        if self.career == "신입" and self.experience_years is not None:
+            raise ValueError("신입 검색에는 경력 연수를 생략하세요")
+        return self
+
+
+class Lookup(Arguments):
+    filters: LookupFilters | None = None
+    requirement_type: Kind | None = Field(None, description="공고 요건 구분. 필수 required, 우대 preferred, 구분이 없으면 생략")
+
+
+class Search(Lookup):
+    certificates: list[Term] | None = Field(None, min_length=1, max_length=10, description="공고에 명시되어야 하는 자격증. 보유 자격증과 구분")
+    skills: list[Term] | None = Field(None, min_length=1, max_length=10, description="명시적으로 언급되어야 하는 기술명")
+
     query: str = Field(default="", description="업무·기술 검색어. 지정하지 않았으면 생략")
-    filters: Filters | None = None
     top_k: int = Field(default=5, ge=1, le=20)
     use_profile: bool = Field(default=False, description="내 조건에 맞춘 추천 또는 막연한 구직 의사이면 true")
     profile_update: ProfileUpdate | None = Field(default=None, description="이번에 본인이 새로 말한 스펙과 희망 조건")
 
 
-class Statistics(Arguments):
+class Statistics(Lookup):
     skill: str = Field(min_length=1, description="집계할 기술 또는 자격증 한 가지")
-    filters: Filters | None = None
+
+
+class Summary(Lookup):
+    group_by: Literal["role", "company_size", "all"]
+    skill: Term | None = None
+    certificates_only: bool = False
+
+
+class References(Arguments):
+    role: Term
+
+
+def tool_args(call):
+    """모델 도구 형식을 검증한 뒤 기존 조회 함수가 받는 지역 문자열로 변환한다."""
+    from rag.regions import AREA, GROUPS, region_text
+
+    args = TOOLS[call.name][1].model_validate_json(call.arguments).model_dump(exclude_none=True)
+    filters = args.get("filters", {})
+    locations = filters.pop("locations", None)
+    if locations:
+        filters["location"] = ", ".join(dict.fromkeys(locations))
+    if filters.get("location"):
+        filters["location"] = region_text(filters["location"])
+    # 모델이 지역을 업무 검색어에 중복 기재한 경우에만 정규화한다.
+    query = region_text(args.get("query", ""))
+    areas = [a for a in AREA.findall(query) if a in GROUPS]
+    if len(areas) == 1 and filters.get("location") in GROUPS[areas[0]] + areas:
+        filters["location"] = areas[0]
+        args["query"] = query.replace(areas[0], "").strip()
+    if call.name == "search_jobs":
+        exact = args.get("certificates", []) + args.get("skills", [])
+        if args["query"].casefold() in {term.casefold() for term in exact}:
+            args["query"] = ""
+    return args
 
 
 # 각 도구의 설명과 실제 Python 검증에 같은 스키마를 사용한다.
 TOOLS = {
+    "summarize_jobs": ("기업 규모별·직무별 통계나 인기 기술·자격증 순위를 집계한다.", Summary),
+    "find_references": ("특정 직무에 필요한 역량이나 자격증에 관해 참고용 공고 원문을 찾는다.", References),
     "save_profile": ("사용자가 스펙이나 희망 조건을 알려 주거나 수정할 때 저장한다. 추천도 원하면 search_jobs 사용.", ProfileUpdate),
     "search_jobs": ("조건에 맞는 채용공고를 검색하거나 추천한다.", Search),
     "get_job_detail": ("선택한 직무의 공고 내용이나 필수·우대 요건을 조회한다.", Arguments),
