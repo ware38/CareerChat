@@ -1,10 +1,10 @@
 """선택한 모집 직무의 요건을 지원자 프로필과 비교한다."""
 import math
-import re
 
 from agent.fit import FitEvidence, assess_fit, prepare_evidence
-from agent.conditions import (certificate_key, certificate_requirement, comparison_name,
-                              track_for, unrestricted, year_bounds)
+from agent.conditions import (
+    compare_qualification, comparison_name, track_for, unrestricted,
+)
 
 
 ASK_CAREER = "신입과 경력 중 어느 전형으로 지원하시나요?"
@@ -32,14 +32,14 @@ def _check_years(job, bounds, years):
     minimum = job.get("experienced_min_years")
     maximum = job.get("experienced_max_years")
     if bounds != (minimum, maximum):
-        return "unknown"
+        return "unknown", "원문과 등록된 경력 범위 대조"
     if type(years) not in (int, float) or years < 0 or not math.isfinite(years):
-        return "unknown"
+        return "unknown", "총 경력 연수"
     if minimum is not None and years < minimum:
-        return "unmet"
+        return "unmet", ""
     if maximum is not None and years > maximum:
-        return "unmet"
-    return "met"
+        return "unmet", ""
+    return "met", ""
 
 
 def required_match_rate(checks: list[dict], *, after_one_improvement: bool = False) -> float | None:
@@ -62,7 +62,7 @@ def _rate(results, *, after_one_improvement=False):
     return met / len(results)
 
 
-def _summarize(role, checks, fit):
+def _summarize(role, checks, fit, details):
     if not checks:
         return f"{role}에서 해당 전형에 적용할 요건을 찾지 못했습니다."
 
@@ -96,30 +96,11 @@ def _summarize(role, checks, fit):
             f"우대 요건 중 {preferred.count('met')}건 충족, {preferred.count('unmet')}건 미충족, "
             f"{preferred.count('unknown')}건 확인 필요입니다."
         )
+    for kind, label in (("required", "필수"), ("preferred", "우대")):
+        notes = [note for category, note in details if category == kind]
+        if notes:
+            lines.append(f"{label} · 추가 확인: " + " / ".join(notes[:3]))
     return "\n".join(lines)
-
-
-def _profile_matches(req, profile, known):
-    """선택 가능한 전공과 자격증 예시는 해당 프로필 항목에 명시된 경우에만 인정한다."""
-    text = req["evidence"].strip().lstrip("*ㆍ•- ").strip()
-    majors = re.fullmatch(r"(?:전공|전공학과)\s*[:：]\s*(.+)", text)
-    if majors:
-        major = profile.get("major")
-        options = {m.strip().casefold() for m in majors[1].split(",")}
-        return isinstance(major, str) and bool(major.strip()) and major.strip().casefold() in options
-    title = certificate_requirement(text)
-    if title:
-        return any(certificate_key(c) == title for c in profile.get("certificates", []))
-    cert = re.fullmatch(r"([^,\s]+)\s+등\s+[^,]+자격증\s*보유자", text)
-    if cert:
-        return any(c.strip().casefold() == cert[1].casefold() for c in profile.get("certificates", []))
-    # 기존 수집본에는 '정보처리 기사 자격증 보유'처럼 자격명 중간에 공백이 있다.
-    held = re.fullmatch(r"(.+?)\s*자격증\s*보유자?", text)
-    if held:
-        title = "".join(held[1].split()).casefold()
-        return any("".join(c.split()).casefold() == title for c in profile.get("certificates", []))
-    name = comparison_name(req["name"], text)
-    return bool(name) and name.casefold() in known
 
 
 def scoring_profile(profile):
@@ -138,12 +119,10 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=
     if type(posting_job_id) is not int or not isinstance(profile, dict):
         return make_reply("error", "포지션 번호와 프로필을 확인해 주세요.")
 
-    known = set()
     for field in ("skills", "certificates", "projects"):
         values = profile.get(field, [])
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
             return make_reply("error", "기술, 자격증, 프로젝트는 문자열 목록으로 입력해 주세요.")
-        known.update(value.strip().casefold() for value in values)
 
     try:
         if job is None:
@@ -170,19 +149,20 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=
         for item in session.get("answers", []):
             confirmed[(item["kind"], item["name"], item["evidence"])] = item["result"]
 
+    def verify_years(bounds):
+        return _check_years(job, bounds, profile.get("experience_years"))
+
     checks = []
+    details = []
     for req in requirements:
-        # Python 보유만으로 'Python 프로젝트 경험'을 충족했다고 볼 수 없다.
-        bounds = year_bounds(req["evidence"])
-        result = "unknown"
-        if bounds and career == "경력" and req["kind"] == "required":
-            result = _check_years(job, bounds, profile.get("experience_years"))
-        elif not bounds and _profile_matches(req, profile, known):
-            result = "met"
+        check_years = verify_years if career == "경력" and req["kind"] == "required" else None
+        result, hint = compare_qualification(req["evidence"], profile, check_years=check_years)
         label = comparison_name(req["name"], req["evidence"])
         if result == "unknown":
             result = confirmed.get((req["kind"], label, req["evidence"]), "unknown")
 
+        if result == "unknown" and hint and hint != req["evidence"].strip():
+            details.append((req["kind"], hint))
         checks.append({
             "kind": req["kind"],
             "name": label,
@@ -191,7 +171,7 @@ def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=
         })
 
     fit = assess_fit(checks, scoring_profile(profile))
-    reply = make_reply("ok", _summarize(job["role"], checks, fit), [source], checks)
+    reply = make_reply("ok", _summarize(job["role"], checks, fit, details), [source], checks)
     if include_fit:
         reply["fit"] = fit.as_dict()
     return reply
