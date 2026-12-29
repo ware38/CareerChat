@@ -2,7 +2,7 @@
 import math
 import re
 
-from agent.fit import assess_fit
+from agent.fit import FitEvidence, assess_fit, prepare_evidence
 from agent.conditions import (certificate_key, certificate_requirement, comparison_name,
                               track_for, unrestricted, year_bounds)
 
@@ -123,11 +123,14 @@ def _profile_matches(req, profile, known):
 
 
 def scoring_profile(profile):
-    """한 번의 추천에서 후보들이 같은 자격증 점수표를 공유한다."""
-    if not profile.get("certificates") or "_cert_scores" in profile:
+    """기본·예비 후보가 공유할 근거를 요청용 복사본에만 넣는다."""
+    if isinstance(profile.get("_fit_evidence"), FitEvidence):
         return profile
-    from rag.jobs import certificate_scores
-    return dict(profile, _cert_scores=certificate_scores(profile["certificates"]))
+    prepared = dict(profile, _fit_evidence=prepare_evidence(profile))
+    if profile.get("certificates") and "_cert_scores" not in profile:
+        from rag.jobs import certificate_scores
+        prepared["_cert_scores"] = certificate_scores(profile["certificates"])
+    return prepared
 
 
 def analyze_skills(posting_job_id: int, profile: dict, *, job=None, include_fit=False) -> dict:

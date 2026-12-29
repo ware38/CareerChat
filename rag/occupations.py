@@ -1,4 +1,4 @@
-"""IT 외 직무의 수집·추천·통계에서 공유하는 직무명 기준."""
+"""수집·추천·통계에서 공유하는 직무명과 직무군 기준."""
 import re
 
 
@@ -83,9 +83,26 @@ SUPPORT_ROLES = {
     "사무지원": r"사무\s*(?:보조|직)|일반\s*사무|연구\s*행정|(?:임원\s*)?비서$",
     "고객지원": r"고객\s*(?:상담|지원)|전화\s*상담",
     "시설관리": r"시설물?\s*관리|시설팀",
-    "시설보안": r"경비\s*(?:보안|원|직)|건물\s*보안원|보안사원",
+    "시설보안": r"경비\s*(?:보안|원|직)|건물\s*보안원|시설\s*보안|보안사원",
     "물류": r"지게차\s*운전|창고\s*관리",
 }
+
+
+ROLE_LABELS = {
+    **{name: name for name in (*BUSINESS, *SUPPORT_ROLES)},
+    "database_admin": "DBA", "data_engineering": "데이터 엔지니어",
+    "data_science": "데이터 사이언스", "data_analysis": "데이터 분석",
+    "fullstack": "풀스택", "backend": "백엔드", "frontend": "프론트엔드",
+    "security": "정보보안", "mlops": "MLOps", "devops": "DevOps",
+    "network": "네트워크", "systems": "시스템 엔지니어", "qa": "QA",
+    "embedded": "임베디드", "machine_learning": "AI·ML", "cloud": "클라우드",
+    "mobile": "모바일", "web": "웹 개발", "hardware": "하드웨어",
+    "mechanical_design": "기계설계", "software": "소프트웨어 개발",
+    "it_support": "IT 지원", "product_planning": "서비스 기획", "unclassified": "기타",
+}
+# DBA는 기존 DB_ROLE의 단어 경계와 별칭 규칙만 사용한다.
+LABEL_CODES = {"".join(label.casefold().split()): code for code, label in ROLE_LABELS.items()
+               if code != "database_admin"}
 
 
 def role_category(title):
@@ -96,6 +113,9 @@ def role_category(title):
         return "영업"
     if DB_ROLE.search(title):
         return "database_admin"
+    label = "".join(title.casefold().split())
+    if label in LABEL_CODES:
+        return LABEL_CODES[label]
     for category, pattern in ROLE_PATTERNS.items():
         if re.search(pattern, title, re.I):
             return category

@@ -38,6 +38,42 @@ class DialogTest(unittest.TestCase):
             self.assertIn("3개", self.dialog.ask(invalid)["reply"]["answer"])
         self.assertEqual(self.calls, [(101, []), (201, [])])
 
+    def test_조사가_붙은_번호로_분석과_로드맵_대상을_바꾼다(self):
+        self.dialog.ask("공고 추천해줘")
+        for question in ("1번의 지원조건 분석해줘", "1번이랑 내 스펙 비교해줘", "1번에 지원해도 될까?",
+                         "1번 회사의 로드맵 부탁해", "첫 번째의 우대 조건을 알려줘"):
+            with self.subTest(question=question):
+                self.dialog.ask("2번째 공고", action="analyze")
+                action = "roadmap" if "로드맵" in question else "analyze"
+                self.dialog.chat = lambda *_: dict(notice("", "ok"), action=action)
+                turn = self.dialog.ask(question)
+                self.assertEqual(self.calls[-1][0], 101)
+                self.assertEqual(self.dialog.job_id, 101)
+                self.assertEqual(turn["plan"] is not None, action == "roadmap")
+
+    def test_프로젝트_순서와_횟수는_선택을_바꾸지_않는다(self):
+        self.dialog.ask("공고 추천해줘")
+        self.dialog.chat = lambda *_: notice("알겠습니다.", "ok")
+        for message in ("두 번째 프로젝트 얘기할게", "2번째 면접 준비 중이야", "SQL 3번 틀렸어", "면접 2번"):
+            with self.subTest(message=message):
+                self.dialog.ask("1번", action="analyze")
+                self.dialog.ask(message)
+                self.assertEqual(self.dialog.job_id, 101)
+
+    def test_빈_프로필로_카드를_분석하면_요건은_보여주고_점수는_생략한다(self):
+        job = dict(posting_job_id=101, company="예시 기업", role="개발자", requirements=[
+            dict(kind="required", name="SQL", evidence="SQL 필수", applies_to="공통"),
+        ])
+        d = Dialog(chat, partial(analyze_job, job=job, include_fit=True), roadmap)
+        d.ask("공고 추천해줘")
+        reply = d.ask("1번", action="analyze")["reply"]
+        self.assertEqual(reply["checks"][0]["result"], "unknown")
+        self.assertIn("개발자", reply["answer"])
+        self.assertNotIn("0%", reply["answer"])
+        self.assertIn("보유 기술", reply["answer"])
+        d.profile["skills"] = ["Java"]
+        self.assertIn("직무적합도 0%", d.ask("1번", action="analyze")["reply"]["answer"])
+
     def test_대화_복원_후_전형에_답하면_원래_요청을_재개한다(self):
         from frontend.history import empty, restore, snapshot
 

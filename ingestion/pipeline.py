@@ -2,6 +2,7 @@
 import argparse
 import re
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from openai import APIError
@@ -96,6 +97,15 @@ def audit(draft, data, *, approved=False):
         issues.append("인턴 전환 조건 확인")
     if re.search("우대|선호", raw) and not any(r["kind"] == "preferred" for r in reqs):
         issues.append("우대 조건 누락 의심")
+    issues.extend(_section_issues(raw, reqs))
+    if (career_issue(raw, job) or re.search(r"신입\s*[/·]\s*경력", raw)) and not verified_track(raw, job):
+        issues.append("경력 범위 또는 전형별 조건 확인")
+    return issues
+
+
+def _section_issues(raw, reqs):
+    """필수·우대 구역에 남은 문구와 구역을 벗어난 근거를 찾는다."""
+    issues = []
     covered = set()
     kinds = set()
     for kind, name, text in sections(raw):
@@ -110,16 +120,15 @@ def audit(draft, data, *, approved=False):
                     remaining = remaining.replace(part, "", 1)
         if not body or remaining:
             issues.append(f"{name} 미확인 문구 {remaining[:75]}")
-    if set(evidence) - covered:
+    if any(r["evidence"] not in covered for r in reqs):
         issues.append("구역 밖의 근거 또는 잘못된 분류")
     if "required" not in kinds or ("우대" in raw and "preferred" not in kinds):
         issues.append("조건 구역 경계 불명확")
-    if (career_issue(raw, job) or re.search(r"신입\s*[/·]\s*경력", raw)) and not verified_track(raw, job):
-        issues.append("경력 범위 또는 전형별 조건 확인")
     return issues
 
 
 QUERY = "직무 자격요건 및 우대사항"
+PROCESSED = Path("data/processed")
 
 
 def batch_rules(folder, collection, limit):
@@ -132,7 +141,7 @@ def batch_rules(folder, collection, limit):
         if row["status"] != "eligible":
             continue
         target = cache / (Path(row["file"]).stem + ".reviewed.json")
-        if (Path("data/processed") / target.name).exists():
+        if (PROCESSED / target.name).exists():
             continue
         raw = read(folder / row["file"])
         data = structured(raw)
@@ -145,17 +154,16 @@ def batch_rules(folder, collection, limit):
     return pipeline(folder, collection, limit, True, structured_only=True)
 
 
-def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False):
+def _prepare_batch(folder, collection, structured_only):
     if structured_only != collection.endswith("_rules"):
         raise ValueError("--structured-only 전용 배치명은 _rules 로 끝나야 합니다.")
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", collection):
         raise ValueError("새 영문 소문자 배치명을 지정하세요.")
     cache = Path("data/private") / collection
-    processed = Path("data/processed")
     manifest = cache.parent / f"{collection}_review.json"
     queue = read(folder / "queue.json")
     cache.mkdir(parents=True, exist_ok=True)
-    processed.mkdir(parents=True, exist_ok=True)
+    PROCESSED.mkdir(parents=True, exist_ok=True)
     origin = cache / "origin.json"
     source = str(folder.resolve())
     if not origin.exists() and (manifest.exists() or any(p.name != "preview.json" for p in cache.iterdir())):
@@ -164,101 +172,144 @@ def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False)
         raise ValueError("다른 수집 폴더에 사용한 배치명입니다.")
     if not origin.exists():
         checkpoint(origin, source)
-    if run:
+    return queue, cache, manifest
+
+
+def _queue_status(folder, item):
+    reason = item.get("reason")
+    detail = folder / (item["number"] + ".manifest.json")
+    if not reason and item["status"] == "review" and detail.exists():
+        reason = " / ".join(dict.fromkeys(p["reason"] for p in read(detail)["positions"] if p.get("reason")))
+    return dict(number=item["number"], status=item["status"], reason=reason or "")
+
+
+@dataclass
+class _Batch:
+    """한 배치에서만 공유하는 수집 경로, 중복 기록과 신규 처리 한도."""
+    folder: Path
+    cache: Path
+    limit: int
+    run: bool
+    roles: tuple | list
+    structured_only: bool
+    attempts: int = 0
+    seen: set = field(default_factory=set)
+
+    def _reserve(self, row):
+        if not self.run or self.attempts >= self.limit:
+            row["status"] = "waiting"
+            return False
+        self.attempts += 1
+        return True
+
+    def _extract(self, raw, row, dest):
+        """규칙 전용은 원문에서 추출하고, LLM 경로는 승인본·캐시·신규 분석 순으로 확인한다."""
+        if self.structured_only:
+            data = structured(raw)
+            row.update(manual=False, requirements=len(data["jobs"][0]["requirements"]))
+            return data
+        name = row["file"]
+        approved = self.cache / "approved" / name
+        parsed = approved if approved.is_file() else self.cache / name
+        if not parsed.exists():
+            failure = self.cache / (name + ".error")
+            if failure.exists():
+                row["reason"] = read(failure)
+                return None
+            if not self._reserve(row):
+                return None
+            try:
+                with client() as api:
+                    result = analyze(raw, api)
+            except (PostingParseError, ValueError) as exc:
+                checkpoint(failure, str(exc)[:140])
+                raise
+            checkpoint(parsed, result)
+        data = read(parsed)
+        row["manual"] = parsed == approved
+        if row["manual"]:
+            return data
+        if dest.exists():
+            return read(dest)
+        original = len(data["jobs"][0]["requirements"])
+        data = merge_duplicates(data)
+        merged = len(data["jobs"][0]["requirements"])
+        data = restore_preferred(data)
+        row["merged"] = original - merged
+        row["restored"] = len(data["jobs"][0]["requirements"]) - merged
+        return data
+
+    def _candidate(self, number, row, dest):
+        name = row["file"]
+        if not re.fullmatch(re.escape(number) + r"_[A-Za-z0-9_-]+\.json", name):
+            raise ValueError("파일명 오류")
+        raw = read(self.folder / name)
+        key = raw["source_posting_id"], raw["selected_source_position_id"]
+        if name != "_".join(key) + ".json" or raw["position"]["source_position_id"] != key[1]:
+            raise ValueError("포지션 ID 불일치")
+        if key in self.seen or (dest.exists() and not (self.cache / dest.name).exists()):
+            row["status"] = "duplicate"
+            return None
+        self.seen.add(key)
+        if (self.roles and not (self.structured_only and dest.exists())
+                and not any(word.casefold() in raw["position"]["role"].casefold() for word in self.roles)):
+            row["status"] = "off_topic"
+        elif issue := active_issue(raw):
+            row["status"] = issue
+        elif not raw["position"].get("employment_type"):
+            row["reason"] = "고용형태 확인 필요"
+        else:
+            return raw
+
+    def process(self, number, row):
+        """한 포지션을 선별·추출·검수하고 저장이 끝난 건만 적재 목록에 돌려준다."""
+        name = row["file"]
+        dest = PROCESSED / (Path(name).stem + ".reviewed.json")
+        raw = self._candidate(number, row, dest)
+        if raw is None:
+            return
+        data = self._extract(raw, row, dest)
+        if data is None:
+            return
+        issues = audit(raw, data, approved=row["manual"])
+        if issues:
+            row["issues"] = issues
+            if self.run and not row["manual"]:
+                (self.cache / "suggested").mkdir(exist_ok=True)
+                checkpoint(self.cache / "suggested" / name, data)
+            return
+        if not self.run:
+            row["status"] = "eligible"
+            return
+        if self.structured_only and not dest.exists() and not self._reserve(row):
+            return
+        if dest.exists() and data != read(dest):
+            raise ValueError("기존 검수본과 다름")
+        vectors, _ = bundle(data, QUERY, model_name(), self.cache / dest.name)
+        if not dest.exists():
+            checkpoint(dest, data)
+        row["status"] = "ready"
+        return dict(file=dest.name, vectors=len(vectors))
+
+
+def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False):
+    queue, cache, manifest = _prepare_batch(folder, collection, structured_only)
+    batch = _Batch(folder, cache, limit, run, roles, structured_only)
+    if run and not structured_only:
         # 중단 시 이전 실행의 검수 목록으로 잘못 적재하지 않도록 한다.
-        if not structured_only:
-            checkpoint(manifest, dict(positions=[], count=0, vectors=0))
-    query = QUERY
-    report, accepted, seen = [], [], set()
-    attempts = 0
+        checkpoint(manifest, dict(positions=[], count=0, vectors=0))
+    report, accepted = [], []
     for item in queue:
         if item["status"] != "done" or not item.get("files"):
-            reason = item.get("reason")
-            detail = folder / (item["number"] + ".manifest.json")
-            if not reason and item["status"] == "review" and detail.exists():
-                reason = " / ".join(dict.fromkeys(p["reason"] for p in read(detail)["positions"] if p.get("reason")))
-            report.append(dict(number=item["number"], status=item["status"], reason=reason or ""))
+            report.append(_queue_status(folder, item))
             continue
         for name in item["files"]:
             row = dict(file=name, status="review")
             report.append(row)
             try:
-                if not re.fullmatch(re.escape(item["number"]) + r"_[A-Za-z0-9_-]+\.json", name):
-                    raise ValueError("파일명 오류")
-                raw = read(folder / name)
-                key = raw["source_posting_id"], raw["selected_source_position_id"]
-                if name != "_".join(key)+".json" or raw["position"]["source_position_id"] != key[1]:
-                    raise ValueError("포지션 ID 불일치")
-                dest = processed / (Path(name).stem + ".reviewed.json")
-                vector_file = cache / dest.name
-                if key in seen or (dest.exists() and not vector_file.exists()):
-                    row["status"] = "duplicate"
-                    continue
-                seen.add(key)
-                if (roles and not (structured_only and dest.exists())
-                        and not any(word.casefold() in raw["position"]["role"].casefold() for word in roles)):
-                    row["status"] = "off_topic"
-                    continue
-                issue = active_issue(raw)
-                if issue:
-                    row["status"] = issue
-                    continue
-                if not raw["position"].get("employment_type"):
-                    row["reason"] = "고용형태 확인 필요"
-                    continue
-                approved = cache / "approved" / name
-                parsed = approved if approved.is_file() else cache / name
-                failure = cache / (name + ".error")
-                if not structured_only and failure.exists() and not parsed.exists():
-                    row["reason"] = read(failure)
-                    continue
-                if not structured_only and not parsed.exists():
-                    if not run or attempts >= limit:
-                        row["status"] = "waiting"
-                        continue
-                    attempts += 1
-                    try:
-                        with client() as api:
-                            result = analyze(raw, api)
-                    except (PostingParseError, ValueError) as exc:
-                        checkpoint(failure, str(exc)[:140])
-                        raise
-                    checkpoint(parsed, result)
-                data = structured(raw) if structured_only else read(parsed)
-                row["manual"] = not structured_only and parsed == approved
-                if structured_only:
-                    row["requirements"] = len(data["jobs"][0]["requirements"])
-                elif not row["manual"] and not dest.exists():
-                    original = len(data["jobs"][0]["requirements"])
-                    data = merge_duplicates(data)
-                    merged = len(data["jobs"][0]["requirements"])
-                    data = restore_preferred(data)
-                    row["merged"] = original - merged
-                    row["restored"] = len(data["jobs"][0]["requirements"]) - merged
-                elif not row["manual"]:
-                    data = read(dest)
-                issues = audit(raw, data, approved=row["manual"])
-                if issues:
-                    row["issues"] = issues
-                    if run and not row["manual"]:
-                        (cache / "suggested").mkdir(exist_ok=True)
-                        checkpoint(cache / "suggested" / name, data)
-                    continue
-                if not run:
-                    row["status"] = "eligible"
-                    continue
-                if structured_only and not dest.exists():
-                    if attempts >= limit:
-                        row["status"] = "waiting"
-                        continue
-                    attempts += 1
-                if dest.exists() and data != read(dest):
-                    raise ValueError("기존 검수본과 다름")
-                vectors, _ = bundle(data, query, model_name(), vector_file)
-                if not dest.exists():
-                    checkpoint(dest, data)
-                accepted.append(dict(file=dest.name, vectors=len(vectors)))
-                row["status"] = "ready"
+                result = batch.process(item["number"], row)
+                if result:
+                    accepted.append(result)
             except APIError as exc:
                 row["reason"] = type(exc).__name__
                 if getattr(exc, "status_code", None) in (401, 403, 429):
@@ -270,9 +321,9 @@ def pipeline(folder, collection, limit, run, roles=(), *, structured_only=False)
                     checkpoint(cache / "report.json", report)
     checkpoint(cache / ("report.json" if run else "preview.json"), report)
     if run:
-        checkpoint(manifest, dict(positions=accepted, count=len(accepted), query=query,
+        checkpoint(manifest, dict(positions=accepted, count=len(accepted), query=QUERY,
                                   vectors=sum(x["vectors"] for x in accepted)))
-    print(cache, dict(Counter(r["status"] for r in report)), "신규 분석 시도", attempts)
+    print(cache, dict(Counter(r["status"] for r in report)), "신규 분석 시도", batch.attempts)
     return report
 
 

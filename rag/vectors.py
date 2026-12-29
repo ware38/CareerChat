@@ -1,29 +1,35 @@
-"""1536차원 임베딩 생성. 서로 다른 모델의 벡터는 섞지 않는다."""
+"""공고와 학습 자료의 임베딩 생성·검증 및 공고별 캐시 관리."""
 import hashlib
 import json
 import math
 
 from rag.models import client, setting
 
+JOB_DIMENSIONS = 1536
+
 
 def model_name():
     return setting("EMBEDDING_MODEL", "text-embedding-3-small")
 
 
-def validate_vector(vector):
-    if len(vector) != 1536 or not any(vector) or not all(map(math.isfinite, vector)):
+def validate_vector(vector, *, dimensions=JOB_DIMENSIONS):
+    if len(vector) != dimensions or not any(vector) or not all(map(math.isfinite, vector)):
         raise ValueError("임베딩 값 또는 차원 오류")
     return vector
 
 
-def embed(texts, model, api):
+def embed(texts, model, api, *, dimensions=JOB_DIMENSIONS):
+    """공고는 DB 규격을, 학습 자료는 모델의 기본 차원(dimensions=None)을 사용한다."""
     if not texts or any(not text.strip() for text in texts):
         raise ValueError("임베딩할 문장이 없습니다.")
-    result = api.embeddings.create(input=texts, model=model, dimensions=1536)
+    options = {} if dimensions is None else {"dimensions": dimensions}
+    result = api.embeddings.create(input=texts, model=model, **options)
     items = sorted(result.data, key=lambda item: item.index)
     if [item.index for item in items] != list(range(len(texts))):
         raise ValueError("임베딩 응답 개수 또는 순서 오류")
-    return [validate_vector(item.embedding) for item in items]
+    if dimensions is None:
+        dimensions = len(items[0].embedding)
+    return [validate_vector(item.embedding, dimensions=dimensions) for item in items]
 
 
 def embed_batches(texts, model, api, size=96):

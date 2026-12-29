@@ -2,7 +2,7 @@
 import re
 
 from agent.analysis import ASK_CAREER, analyze_skills, make_reply
-from agent.profile import describe_search, personalized_search
+from agent.profile import describe_search, personalized_search, search_profile
 
 
 GOAL = "바로 지원할 공고를 찾을까요, 아니면 공부할 직무부터 골라 볼까요? ‘지원’ 또는 ‘공부’로 답해 주세요."
@@ -73,7 +73,7 @@ def explore(profile, args):
     from rag.jobs import search_jobs
 
     profile.pop("_asking_interest", None)
-    hits = search_jobs(**dict(args, top_k=20), profile=public_profile(profile))
+    hits = search_jobs(**dict(args, top_k=20), profile=search_profile(profile))
     options = []
     seen = set()
     for row in hits:
@@ -101,6 +101,23 @@ def explore(profile, args):
 
 def public_profile(profile):
     return {k: v for k, v in profile.items() if not k.startswith("_")}
+
+
+def career_reply(message):
+    """전형을 되물은 직후의 짧은 답만 받는다. '신입 공고 찾아줘'는 새 요청이다."""
+    track = re.fullmatch(r"(신입|경력)(?:직)?(?:전형)?(?:으로요?|이야|입니다|이요|이에요|요)?[.!]?",
+                         "".join(message.split()))
+    return track[1] if track else None
+
+
+def end_questions(profile, job_id):
+    """다른 기능으로 넘어갈 때 선택한 포지션에서 이미 확인한 답변은 유지한다."""
+    state = profile.get("_learning")
+    if state and job_id is not None and state.get("job_id") == job_id:
+        state["stage"] = "done"
+        state.pop("question", None)
+    else:
+        profile.pop("_learning", None)
 
 
 def _choose(message, options):
@@ -154,7 +171,7 @@ def _finish(analysis, profile, hours):
             sessions = min(5, hours)
             practice = f"\n이번 주에는 {sessions}회로 나누어 한 번에 {hours * 60 // sessions}분씩 연습해 보세요."
         answer = f"{start} · {first['name']}\n{task}{practice}\n\n{answer}"
-    return dict(analysis, answer=answer)
+    return dict(analysis, answer=answer, plan=plan)
 
 
 def _advance(profile):
@@ -208,13 +225,18 @@ def continue_learning(message, profile, job_id):
         profile.pop("_learning")
         profile.pop("_asking_interest", None)
         return make_reply("ok", "직무 상담을 종료했어요. 근무조건은 이 대화에 남겨 둘게요.")
+    # 번호가 있어도 명시적인 새 요청은 일반 도구 선택으로 넘긴다.
+    if stage and (re.search(r"통계(?:를|로|가|는|\s*(?:보여|알려|조회|내줘|[.?!]?$))|언급\s*비율", message) or
+                  (job_id is not None and re.search(r"로드맵|지원\s*조건\s*분석|직무\s*적합도", message))):
+        end_questions(profile, job_id)
+        return None
     if stage == "goal":
         if re.fullmatch(r"(?:공부|직무탐색|공부할직무|공부하고싶어|바로지원|지원)(?:요|할래|할게)?[.!]?", "".join(message.split())):
             args = personalized_search({"top_k": 5}, profile)
             if "지원" in message:
                 from rag.jobs import search_jobs
 
-                jobs = search_jobs(**args, profile=public_profile(profile))
+                jobs = search_jobs(**args, profile=search_profile(profile))
                 profile.pop("_learning")
                 profile.pop("_asking_interest", None)
                 if not jobs:
@@ -250,10 +272,10 @@ def continue_learning(message, profile, job_id):
         state.update(stage="start", career=profile.get("career"), answers=[])
         state.pop("skip_rest", None)
     if state["stage"] == "career":
-        track = re.fullmatch(r"(신입|경력)(?:직)?(?:으로|으로요|이야|입니다|이요|이에요|요)?[.!]?", message)
+        track = career_reply(message)
         if not track:
             return make_reply("ok", "지원할 전형을 ‘신입’ 또는 ‘경력’으로 알려 주세요.")
-        profile["career"] = state["career"] = track[1]
+        profile["career"] = state["career"] = track
     elif state["stage"] == "check" and "".join(message.split()) == "나머지건너뛰기":
         state["skip_rest"] = True
         state.pop("question")

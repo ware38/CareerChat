@@ -1,6 +1,5 @@
 """공통 수집 큐, 모드별 검색어와 진행 상태 관리."""
 import os
-import re
 import time
 from collections import Counter
 from contextlib import contextmanager
