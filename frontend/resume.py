@@ -47,6 +47,10 @@ def show_reader(dialog):
     except resume.ResumeError as error:
         st.error(str(error))
         return
+    except UnicodeEncodeError:  # 이력서 글자는 extract에서 정리하므로 남는 원인은 키다
+        print("[이력서 읽기 실패] OPENAI_API_KEY에 한글이나 특수문자가 있음")
+        st.error("API 키에 한글이나 특수문자가 섞여 있어요. .env의 OPENAI_API_KEY를 확인해 주세요.")
+        return
     except Exception as error:  # 이력서 내용이 로그에 남지 않게 종류만 적는다
         print(f"[이력서 읽기 실패] {type(error).__name__}")
         st.error("이력서를 읽는 중 문제가 생겼어요. 다시 시도하거나 아래 표에 직접 입력해 주세요.")

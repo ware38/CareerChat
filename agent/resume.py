@@ -152,6 +152,8 @@ def _grade(data, text):
 
 def extract(text, client):
     """이력서 글 → dict(major, gpa, gpa_scale, career, evidence). 원문에 없는 이름과 기술은 버린다."""
+    # 일부 PDF는 이모지 같은 글자가 깨져 나와 그대로는 전송할 수 없다
+    text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     text = mask(text)[:MAX_CHARS]
     response = client.responses.create(
         model=os.getenv("LLM_MODEL", "gpt-4o-mini"), instructions=RULES, input=text, store=False,

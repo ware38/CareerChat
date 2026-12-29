@@ -78,6 +78,12 @@ class ResumeTest(unittest.TestCase):
         self.assertIn("2025.07 ~ 2025.12", client.sent)
         self.assertEqual(mask("공고 2026-518호, 1,725시간"), "공고 2026-518호, 1,725시간")
 
+    def test_깨진_글자가_있어도_보낼_수_있다(self):
+        client = FakeClient([])
+        extract("SQL 강의 \ud83d 그리고 \ud83d\ude00 수강", client)
+        client.sent.encode("utf-8")
+        self.assertIn("😀 수강", client.sent)
+
     def test_워드_파일을_읽고_다른_파일은_안내한다(self):
         ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
         buffer = io.BytesIO()
