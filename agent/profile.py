@@ -3,7 +3,7 @@ import re
 
 from agent.conditions import UNCERTAIN, project_clauses
 from agent.tools import LookupFilters
-from rag.profile import TECH, skill_key
+from rag.profile import CERTIFICATE, TECH, skill_key
 from rag.recommend import conditions, embedding_query, requested_role
 from rag.skill_match import WORK
 
@@ -18,9 +18,13 @@ CAREER_INTRO = re.compile(
 # Node.js와 1.5년의 점은 유지하고 "운영했습니다.AWS"는 두 문장으로 나눈다.
 SENTENCE = re.compile(r"[\n;!]+|(?<=[가-힣])\.|\.(?=\s|$)")
 COMPLETED = re.compile(
-    rf"(?:(?:{WORK.pattern}|수행|담당|개선|기획|진행|완료|수강|수료|이수)(?:을|를)?\s*"
+    rf"(?:(?:{WORK.pattern}|수행|담당|개선|기획|진행|완료|수강|수료|이수|업무도?)(?:을|를)?\s*(?:직접\s*)?"
     r"(?:(?:했|하였|해\s*봤|맡았)(?:어요?|습니다|다|음|는데요?)|한\s*(?:경험|적)이?\s*있(?:어요?|습니다|다))"
     r"|(?:만들었|(?:강의|강좌|수업)(?:를|을|만)?\s*들었)(?:어요?|습니다|다|는데요?))(?=$|[,\s])"
+)
+ACQUIRED = re.compile(
+    rf"(?:(?:저는|제가|나는|내가|그리고)\s*)?(?P<cert>{CERTIFICATE.pattern})"
+    r"(?:\s*자격증)?(?:을|를)?\s*취득(?:했|하였)(?:고|으며|어요?|습니다|다|음)(?=$|[\s,])", re.I
 )
 NOT_MY_WORK = re.compile(
     r"팀원|동료|타인|친구|다른\s*사람|공고|지원자|채용|예시|예를\s*들|"
@@ -164,10 +168,18 @@ def recover_profile(changes, message):
 
 
 def recover_work(changes, message):
-    """도구가 기술명만 남겼을 때 본인이 마친 작업의 원문을 보완한다."""
+    """도구가 기술명만 남겼을 때 취득한 자격증과 본인이 마친 작업의 원문을 보완한다."""
     originals, covered = [], set()
     for sentence in SENTENCE.split(message):
         part = sentence.strip()
+        # '자격증 취득했고 인턴 … 업무도 했어'를 하나의 인턴 결과물로 해석하지 않는다.
+        earned = ACQUIRED.match(part)
+        if earned and not (UNCERTAIN.search(part) or NOT_MY_WORK.search(part)):
+            certs = changes.setdefault("certificates", [])
+            name = earned["cert"]
+            if not any(skill_key(c) == skill_key(name) for c in certs):
+                certs.append(name)
+            part = part[earned.end():].lstrip(" ,")
         actions = list(COMPLETED.finditer(part))
         if not actions or actions[-1].end() > 160:
             continue

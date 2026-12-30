@@ -215,10 +215,53 @@ _REST_WORK = re.compile(
     r"rest api\s*(?:설계|구현|개발|연동)(?:\s*및\s*(?:구현|개발|연동))?\s*경험(?:자|이\s*(?:있는|있으신)\s*분)?"
 )
 
+# 기술 태그가 없는 분야별 시스템 구축 요건에만 적용한다. 기간·복합 조건은 원문 확인 대상이다.
+_SYSTEM_WORK = re.compile(
+    r"(?P<domain>[가-힣]{2,}?)\s*(?:유사(?:한)?\s*)?(?P<object>시스템|서비스)\s*"
+    r"(?:구축|구현|개발)\s*경험(?:자|\s*가능자|이\s*(?:있는|있으신)\s*분)?"
+)
+
+
+_PERFORMED = re.compile(
+    r"(?:\s*프로젝트(?:를)?\s*(?:직접\s*)?(?:진행|수행|완료|완성))?"
+    r"(?:을|를)?\s*(?:직접\s*)?(?:했|하였|해\s*봤)(?:어요?|습니다|다|음|는데요?)(?=$|[.,!\s])"
+)
+
+
+def system_project_level(text, projects):
+    """분야별 시스템·서비스 요건에만 적용한다. 분야, 대상, 수행 근거가 같은 절에 있어야 한다."""
+    target = _SYSTEM_WORK.fullmatch(" ".join(text.split()).strip(" ·ㆍ•*-."))
+    if not target:
+        return None
+    topic = re.compile(
+        rf"(?<![가-힣]){target['domain']}\s*(?:유사(?:한)?\s*)?{target['object']}(?:을|를)?\s*"
+        r"(?P<action>(?:직접\s*)?(?:구축|구현|개발))?"
+    )
+    level = "unknown"
+    for entry, _ in projects:
+        if UNCERTAIN.search(entry) or re.search(r"보조|참관|팀원|동료|친구|타인|예시|가정|기획만|참여만|[?]", entry):
+            continue
+        found = topic.search(entry)
+        if not found:
+            continue
+        # 이력서 표에서 강의명에 '구현'이 있어도 수행으로 올리지 않는다.
+        if entry.endswith(_COURSE_ENDINGS):
+            level = "training"
+            continue
+        if not found["action"]:
+            continue
+        if _PERFORMED.match(entry, found.end()) or entry.endswith("· 프로젝트 경험 · 결과물 보유"):
+            return "performed"
+        if training_only(entry) or "인턴" in entry:
+            level = "training"
+    return level
+
 
 def technical_proof(evidence, projects):
     """원문 전체를 설명하는 한 작업만 인정한다. 서로 다른 프로젝트의 단서는 합치지 않는다."""
     need = requirement(evidence)
+    if not need.skills and system_project_level(evidence, projects) == "performed":
+        return "met", ""
     if not need.concepts or need.review or DURATION.search(evidence):
         return None
     text = normalize(evidence).lstrip("·ㆍ•* -").rstrip(".")

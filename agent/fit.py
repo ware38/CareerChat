@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from agent.conditions import (
     DURATION, TRAINING, UNCERTAIN, certificate_key, compare_qualification, has_certificate_requirement,
-    project_clauses, split_personal_condition, training_only,
+    project_clauses, split_personal_condition, system_project_level, training_only,
 )
 from rag.competencies import split_evidence
 from rag.skill_match import Requirement, matches, matches_context, parse, requirement
@@ -144,6 +144,13 @@ def _partial_knowledge(need, text, actual, entry):
 def _points(text, projects):
     topic, actions = _subject(text)
     need = requirement(text)
+    level = None if need.skills else system_project_level(text, projects)
+    if level == "performed":
+        return 100, "해당 분야의 시스템·서비스 구현 프로젝트 수행"
+    if level == "training":
+        return 50, "관련 교육·업무 참여"
+    if level == "unknown":
+        return None, "해당 분야의 교육 또는 직접 수행 근거 필요"
     if not topic and not need.skills:
         return None, "역량명 확인 필요"
     best = (None, "수강 또는 직접 수행 근거 필요")

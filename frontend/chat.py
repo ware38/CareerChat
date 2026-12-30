@@ -144,10 +144,10 @@ def _analysis_body(reply, notes):
     return "\n".join(line for line in body.splitlines() if not line.startswith(skip))
 
 
-def show_turn(turn, dialog, latest):
+def show_turn(turn, dialog, latest, *, number=None):
     st.chat_message("user").text(turn["message"])
     reply, plan = turn["reply"], turn["plan"]
-    goal = latest and plan and reply["status"] == "ok" and turn.get("profile") is not None
+    goal = plan and reply["status"] == "ok" and turn.get("profile") is not None
     with st.chat_message("assistant"):
         answer = reply["answer"]
         if goal:  # 부트캠프·인턴은 아래에서 오르는 점수와 함께 보여준다
@@ -169,7 +169,8 @@ def show_turn(turn, dialog, latest):
             if plan["certificates"]:
                 show_certificates(plan["certificates"])
             if goal:
-                show_goal(turn, dialog, f"goal{len(dialog.turns)}-{st.session_state.form_version}-")
+                key = f"goal{number or len(dialog.turns)}-{st.session_state.form_version}-"
+                show_goal(turn, dialog, key, latest=latest)
         elif reply["checks"]:
             show_checks(reply["checks"], turn.get("check_notes"))
             if latest and dialog.job_id and st.button("이 공고의 준비 로드맵 보기"):
@@ -220,8 +221,10 @@ def main():
         for text in EXAMPLES:
             if st.button(text, width="stretch"):
                 queue(text)
+    last = dialog.turns[-1] if dialog.turns else {}
+    previous_goal = last.get("goal_view")
     for i, turn in enumerate(dialog.turns, 1):
-        show_turn(turn, dialog, i == len(dialog.turns))
+        show_turn(turn, dialog, i == len(dialog.turns), number=i)
 
     pending = st.session_state.pop("pending", None)
     message = st.chat_input("희망 조건을 입력하거나 추천 공고에 대해 질문하세요", max_chars=1600,
@@ -235,10 +238,12 @@ def main():
             fields = history.PROFILE
             before = deepcopy({k: dialog.profile.get(k) for k in fields})
             dialog.ask(message, action=action)
-            history.snapshot(st.session_state.book, dialog)
-            history.persist()
             if any(dialog.profile.get(k) != v for k, v in before.items()):
                 st.session_state.form_version += 1
+    # 다음 질문을 기다리지 않고 저장한다. 같은 실행에 새 입력도 왔다면 둘을 함께 보낸다.
+    if message or previous_goal != last.get("goal_view"):
+        history.snapshot(st.session_state.book, dialog)
+        history.persist()
         st.rerun()
 
 

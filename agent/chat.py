@@ -349,9 +349,14 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
             profile["_last_stats"] = stats
         return reply
 
+    reanalysis = job_id is not None and requests_analysis(message)
     if isinstance(call, str):
-        return make_reply("ok", call)
-    name, args = call.name, call.args
+        if not reanalysis:
+            return make_reply("ok", call)
+        # 모델이 설명만 돌려줘도 선택한 공고의 점수는 실제 이력으로 다시 계산한다.
+        name, args = "analyze_skills", {}
+    else:
+        name, args = call.name, call.args
     if name in ("save_profile", "search_jobs", "analyze_skills", "build_roadmap"):
         changes = args if name == "save_profile" else args.setdefault("profile_update", {})
         recover_profile(changes, message)
@@ -362,9 +367,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
                 return make_reply("ok", "프로필에 저장할 내용을 알려 주세요.")
             remember(profile, changes, message)
             return make_reply("ok", "이 대화의 프로필에 반영했어요.")
-        # 저장이나 맞춤 검색으로 분류돼도 명시적인 재분석 요청은 선택한 공고에 적용한다.
-        if (job_id is not None and name in ("save_profile", "search_jobs")
-                and changes and requests_analysis(message)):
+        # 직전에 로드맵을 요청했더라도 새 경험과 재분석 요청은 선택한 공고에 적용한다.
+        if reanalysis and changes:
             name = "analyze_skills"
         if name in ("analyze_skills", "build_roadmap") and job_id is not None and changes:
             remember(profile, changes, message)

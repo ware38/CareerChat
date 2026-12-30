@@ -1414,6 +1414,53 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(self.jobs.get_job_detail.call_count, 4)
         self.jobs.search_jobs.assert_not_called()
 
+    @patch("agent.simulate.certificate_table", return_value=[])
+    def test_project_after_roadmap_is_measured_against_the_same_job(self, certificates):
+        from functools import partial
+        from agent.analysis import analyze_skills
+        from agent.dialog import Dialog
+        from agent.resume import apply
+        from agent.simulate import after, assessor, make_plan
+
+        requirements = [
+            "computer science\n관련 전공 또는 부전공자\n(정보처리기사 등 자격증 보유)",
+            "리눅스 , C 또는\nC++ 및 DBMS",
+            "금융기관 유사 시스템 구축 경험 가능자",
+            "병역필 또는 면제자",
+        ]
+        self.jobs.get_job_detail.return_value = dict(SOURCE, role="서버/백엔드 개발자 신입", requirements=[
+            dict(kind="required", name=" ".join(t.split()), evidence=t, applies_to="공통") for t in requirements])
+        message = ("정보처리기사 취득했고 인턴 3개월 하면서 linux에 대한 업무도 했어. "
+                   "그리고 부트캠프 6개월 동안 금융기관 시스템 구현 프로젝트를 진행했어.\n직무적합도 재분석 해줘")
+        for tool in ("analyze_skills", "build_roadmap", None):
+            with self.subTest(tool=tool):
+                dialog = Dialog(partial(chat, delegate_actions=True), partial(analyze_skills, include_fit=True),
+                                self.roadmap.build_roadmap)
+                dialog.jobs, dialog.job_id, dialog.search_career = [SOURCE], 42, "신입"
+                dialog.profile = apply(dialog.profile, [
+                    dict(name="데이터베이스", type="강의", skills=["SQL"], months=None, output=False)])
+                prior = dialog.ask("목표 직무적합도를 80%로 설정하고 준비 로드맵을 만들어줘")
+                checks, source = prior["analysis"]["checks"], prior["analysis"]["sources"][0]
+                plan = make_plan(checks, prior["profile"], dialog.goal, job=source)
+                _, forecast = after(checks, prior["profile"], plan["steps"], assessor(source))
+                self.assertEqual((plan["before"], forecast, dialog.goal), (25, 75, 80))
+                if tool:
+                    self.tool(tool)
+                else:
+                    self.answer("프로필을 업데이트했습니다.")
+                reply = dialog.ask(message)["reply"]
+                self.assertEqual(reply["status"], "ok")
+                self.assertIn("직무적합도 75%", reply["answer"])
+                self.assertIn("필수 요건 충족률 25%", reply["answer"])
+                self.assertEqual([c["result"] for c in reply["checks"]], ["unknown", "unknown", "met", "unknown"])
+                self.assertEqual(dialog.profile["certificates"], ["정보처리기사"])
+                self.assertTrue(any("linux" in p for p in dialog.profile["projects"]))
+                self.assertEqual(dialog.job_id, 42)
+                self.assertEqual(prior["analysis"]["fit"]["rate"], .25)
+                self.assertEqual(prior["profile"]["certificates"], [])
+                self.assertEqual(len(prior["profile"]["projects"]), 1)
+        self.jobs.search_jobs.assert_not_called()
+
     def test_reanalysis_validates_update_before_saving_or_looking_up_the_job(self):
         for args in ({"profile_update": {"experience_years": -1}}, {"posting_job_id": 77}):
             self.tool("analyze_skills", **args)

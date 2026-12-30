@@ -28,6 +28,36 @@ class TechnicalEligibilityTest(unittest.TestCase):
             self.assertEqual(item["check_index"], 0)
         return [item["score"] for item in items]
 
+    def test_system_project_accepts_same_domain_and_confirmed_work(self):
+        for project in (
+            "부트캠프에서 금융기관 시스템 구현 프로젝트를 진행했어",
+            "금융기관 시스템을 직접 개발했습니다",
+            "금융기관 유사 시스템 구축 프로젝트를 직접 진행했어",
+            "금융기관 시스템 구축을 직접 했어",
+            "SQL 활용 · 금융기관 시스템 구축 · 프로젝트 경험 · 결과물 보유",
+        ):
+            with self.subTest(project=project):
+                self.assertEqual(self.analyze("금융기관 유사 시스템 구축 경험 가능자", project, "met"), [100])
+        self.assertEqual(self.analyze("의료 서비스 개발 경험", "의료 서비스 구현 프로젝트를 수행했어", "met"), [100])
+
+    def test_system_project_does_not_promote_courses_plans_or_other_peoples_work(self):
+        requirement = "금융기관 유사 시스템 구축 경험 가능자"
+        for project, score in (
+            ("부트캠프에서 금융기관 시스템 구현 강의를 수강했어", 50),
+            ("금융기관 시스템 구현 · 부트캠프 수료", 50),
+            ("예약 시스템 구현 프로젝트를 진행했어", 0),
+            ("금융기관 서비스 구현 프로젝트를 진행했어", 0),
+            ("금융기관 시스템 설계 프로젝트를 진행했어", 0),
+            ("금융기관 시스템 구현 프로젝트를 진행할 예정이야", 0),
+            ("금융기관 시스템 구현 프로젝트를 진행하지 않았어", 0),
+            ("팀원이 금융기관 시스템 구현 프로젝트를 진행했어", 0),
+            ("친구가 금융기관 유사 시스템 구축 프로젝트를 진행했어", 0),
+            ("금융기관 유사 시스템 구축 프로젝트를 진행했어?", 0),
+        ):
+            with self.subTest(project=project):
+                self.assertEqual(self.analyze(requirement, project, "unknown"), [score])
+        self.analyze(requirement + " 및 보안 교육 이수", "금융기관 시스템을 개발했어", "unknown")
+
     def test_lock_and_isolation_demonstrated_together(self):
         for project in (LOCK_WORK, "PostgreSQL의 락과 transaction isolation level을 분석했어"):
             with self.subTest(project=project):
