@@ -696,6 +696,68 @@ class ChatTest(unittest.TestCase):
                 self.assertTrue(eligible(row, scope))
                 self.assertFalse(eligible(dict(row, experienced_min_years=5), scope))
 
+    def test_same_work_has_stable_skill_query_and_score_with_partial_tool_arguments(self):
+        work = "MySQL 데이터베이스를 2년간 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어"
+        message = (f"DBA 경력 2년이야. {work}. SQL과 Python을 쓰고 SQLD 보유했어. "
+                   "나한테 맞는 DBA 공고 3개 추천해줘.")
+        job = dict(SOURCE, role="자바 개발자", career="경력")
+        self.jobs.search_jobs.return_value = [job]
+        self.jobs.get_job_detail.return_value = dict(job, requirements=[
+            dict(kind="required", name=text, evidence=text, applies_to="공통") for text in (
+                "웹 솔루션 개발(필수) : Spring Boot, Java, MyBatis",
+                "데이터베이스(DBMS) : Oracle, MariaDB(MySQL), CUBRID, PostgreSQL 등 사용 경험",
+            )])
+        for skills in ([], ["SQL", "Python"], ["MySQL", "SQL", "Python"],
+                       ["python", "sql", "mysql", "MySQL"], ["SQL", "AWS", "Python"]):
+            with self.subTest(skills=skills):
+                self.tool("search_jobs", use_profile=True, filters={"role": "DBA"}, profile_update={
+                    "skills": skills, "certificates": ["SQLD"], "projects": ["MySQL 데이터베이스를 2년간 운영했어"]})
+                profile = {}
+                result = chat(message, profile)
+                self.assertEqual(profile["skills"], ["MySQL", "SQL", "Python"])
+                self.assertEqual(profile["projects"], [work])
+                args = self.jobs.search_jobs.call_args.kwargs
+                self.assertEqual(args["query"], "MySQL SQL Python SQLD")
+                self.assertNotIn("skills", args)
+                self.assertIn("직무적합도 25%", result["answer"])
+                self.tool("analyze_skills")
+                detail = chat("이 공고 지원 조건 분석해줘", profile, 42)
+                self.assertIn("직무적합도 25%", detail["answer"])
+                self.assertEqual(detail["checks"][1]["result"], "unknown")
+
+    def test_explicit_skill_recovery_is_conservative(self):
+        from agent.profile import recover_profile
+
+        for message in ("팀원이 MySQL을 운영했어", "MySQL을 운영하고 싶어", "MySQL을 운영하지 않았어",
+                        "MySQL 운영 강의를 수강했어", "MySQL을 운영한 적이 없어", "MySQL을 운영하는 공고 찾아줘",
+                        "MySQL이나 PostgreSQL을 사용하는 회사", "SQL Server를 운영했어", "SQLD를 보유했어",
+                        "보유 기술은 SQL Server입니다", "보유 기술은 Python 강의로 공부할 예정이야",
+                        "Python을 쓰고 싶어", "AWS RDS에서 백업과 복구를 직접 수행했어", "제가 MySQL을 운영했나요?"):
+            with self.subTest(message=message):
+                changes = {}
+                recover_profile(changes, message)
+                self.assertFalse(changes.get("skills"))
+        changes = {"skills": ["Docker", "postgresql"]}
+        recover_profile(changes, "PostgreSQL을 1.5년간 직접 운영했습니다. Redis를 사용했어요.")
+        self.assertEqual(changes["skills"], ["PostgreSQL", "Redis", "Docker"])
+        changes = {}
+        recover_profile(changes, "보유 기술은 MySQL, SQL, Python이고 SQLD가 있어. AWS RDS에서 백업을 수행했어.")
+        self.assertEqual(changes["skills"], ["MySQL", "SQL", "Python"])
+
+    def test_cloud_environment_and_explicit_skill_are_distinct(self):
+        from agent.profile import recover_profile, remember
+
+        work = "AWS RDS에서 백업과 복구를 직접 수행했어"
+        changes = {"skills": ["AWS", "AWS RDS", "Docker"]}
+        recover_profile(changes, work)
+        self.assertEqual(changes, {"skills": ["Docker"], "projects": [work]})
+        profile = {"skills": ["AWS"]}
+        remember(profile, changes, work)
+        self.assertEqual(profile["skills"], ["AWS", "Docker"])
+        changes = {}
+        recover_profile(changes, "AWS를 직접 운영했습니다. " + work)
+        self.assertEqual(changes["skills"], ["AWS"])
+
     def test_old_profile_years_apply_unless_the_user_switches_track(self):
         from rag.recommend import conditions
 

@@ -3,7 +3,7 @@ import re
 
 from agent.conditions import UNCERTAIN, project_clauses
 from agent.tools import LookupFilters
-from rag.profile import TECH
+from rag.profile import TECH, skill_key
 from rag.recommend import conditions, embedding_query, requested_role
 from rag.skill_match import WORK
 
@@ -66,6 +66,17 @@ def _short_work_key(work):
     return None
 
 
+def _joined_work_keys(key):
+    """'운영했고 … 수행했어'의 완료된 절만 '운영했다', '… 수행했다'로 비교한다."""
+    parts = re.split(r"했(?:고|으며)\s+", key)
+    if len(parts) < 2 or UNCERTAIN.search(key) or NOT_MY_WORK.search(key):
+        return set()
+    parts[:-1] = [part + "했다" for part in parts[:-1]]
+    if not all(COMPLETED.search(part) for part in parts):
+        return set()
+    return {part for part in parts if TECH.search(part)}
+
+
 def visible_projects(entries):
     """이전 대화에서는 저장본을 건드리지 않고 절 구분이 남은 문장을 한 번만 보여준다."""
     unique = {}
@@ -81,7 +92,58 @@ def visible_projects(entries):
                 or (unique[key].endswith("했다.") and not entry.endswith("."))):
             unique[key] = entry
         previous = entry
+    # 저장된 대화에는 추출 출처가 없다. 원문과 연달아 나온 동일한 기술·작업 절만 가린다.
+    keys = list(unique)
+    for i, key in enumerate(keys):
+        parts = _joined_work_keys(key)
+        for step in (-1, 1):
+            j = i + step
+            while 0 <= j < len(keys) and keys[j] in parts:
+                unique.pop(keys[j], None)
+                j += step
     return list(unique.values())
+
+
+# 사용자가 직접 지목한 도구만 보완한다. 공고 검색의 필수 기술 필터와는 별개다.
+SKILL_LIST = re.compile(
+    r"(?:(?:저는|제가|나는|내가)\s*)?(?P<header>(?:보유\s*기술|기술\s*스택)\s*[은는이:：]?\s*)?"
+    rf"(?P<names>(?:{TECH.pattern})(?:\s*(?:과|와|및|,|·|&)\s*(?:{TECH.pattern}))*)", re.I)
+DIRECT_USE = re.compile(
+    r"\s*(?:데이터\s*베이스|DB)?\s*[을를]?\s*(?:\d+(?:\.\d+)?\s*(?:년|개월)\s*(?:간|동안)?\s*)?"
+    r"(?:직접\s*)?(?:(?:운영|사용|활용)(?:했(?:어요?|습니다|다|음|고|으며)|하고\s*있어요?)|쓰고|써요?|씁니다)"
+    r"(?=$|[\s,])", re.I)
+CLOUD_CONTEXT = re.compile(r"(?<![a-z0-9])(AWS|Azure|GCP)\s+(RDS|클라우드|환경)에서\s+", re.I)
+
+
+def _recover_skills(changes, message):
+    """발화에 나온 순서대로 보유·사용 기술을 합쳐 도구가 일부를 빠뜨려도 검색어를 유지한다."""
+    confirmed = {}
+    for sentence in SENTENCE.split(message):
+        sentence = sentence.strip()
+        match = SKILL_LIST.match(sentence)
+        if not match or UNCERTAIN.search(sentence) or NOT_MY_WORK.search(sentence):
+            continue
+        tail = sentence[match.end():]
+        declared = match["header"] and re.match(r"\s*(?:$|,|(?:이고|입니다|이야|이에요|예요)(?=$|[\s,]))", tail)
+        if declared or DIRECT_USE.match(tail):
+            for name in TECH.findall(match["names"]):
+                confirmed.setdefault(skill_key(name), name)
+
+    # 'AWS RDS에서 백업'은 수행 이력에 남긴다. 환경으로만 언급한 클라우드는 별도 가산하지 않는다.
+    environment = set()
+    for platform, service in CLOUD_CONTEXT.findall(message.casefold()):
+        if message.casefold().count(platform) == 1:
+            environment.update((platform, f"{platform} {service}"))
+    if not confirmed and not environment:
+        return
+    for name in changes.get("skills", []):
+        key = skill_key(name)
+        if key not in environment:
+            confirmed.setdefault(key, name)
+    if confirmed:
+        changes["skills"] = list(confirmed.values())
+    else:
+        changes.pop("skills", None)
 
 
 def recover_profile(changes, message):
@@ -97,6 +159,7 @@ def recover_profile(changes, message):
         changes.pop("experience_years")
     if changes.get("experience_years", 0) > 0:
         changes.setdefault("career", "경력")
+    _recover_skills(changes, message)
     recover_work(changes, message)
 
 
@@ -117,7 +180,9 @@ def recover_work(changes, message):
         if UNCERTAIN.search(work) or NOT_MY_WORK.search(work):
             continue
         # 모델이 추출한 문장과 그 일부보다 사용자 원문을 우선해 수행·수강 절을 보존한다.
-        covered.update((_work_key(work), _short_work_key(work)))
+        key = _work_key(work)
+        covered.update((key, _short_work_key(work)))
+        covered.update(_joined_work_keys(key))
         covered.update(m[0].casefold() for m in TECH.finditer(work))
         covered.update(_work_key(part) for part in project_clauses(work))
         originals.append(work)

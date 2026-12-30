@@ -113,13 +113,13 @@ def sync(dialog):
 
 
 def switch(dialog, key=None):
+    """버튼 콜백에서 대화를 전환한다. 콜백 뒤 Streamlit이 화면을 다시 그린다."""
     state = st.session_state
     state.book["active"] = key
     restore(dialog, state.book)
     state.pop("pending", None)
     state.form_version += 1
     persist()
-    st.rerun()
 
 
 def history_list(dialog):
@@ -130,13 +130,13 @@ def history_list(dialog):
             st.caption("첫 질문을 보내면 여기에 저장돼요.")
         for key, chat in reversed(book["chats"].items()):
             title = " ".join(chat["turns"][0]["message"].split())
-            if st.button(title[:30] + ("…" if len(title) > 30 else ""), key=f"open-{key}",
-                         type="primary" if key == book["active"] else "secondary",
-                         help=title[:120], width="stretch"):
-                switch(dialog, key)
+            st.button(title[:30] + ("…" if len(title) > 30 else ""), key=f"open-{key}",
+                      type="primary" if key == book["active"] else "secondary",
+                      help=title[:120], width="stretch", on_click=switch, args=(dialog, key))
         if book["active"]:
             with st.popover("현재 대화 삭제"):
                 st.write("이 대화의 질문과 답변을 모두 삭제할까요?")
                 if st.button("삭제하기", type="primary"):
                     del book["chats"][book["active"]]
                     switch(dialog)
+                    st.rerun()

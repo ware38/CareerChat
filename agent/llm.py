@@ -28,7 +28,8 @@ use_profile=true, filters.role='DB 엔지니어', profile_update.skills=['Java',
 profile_update.certificates=['정보처리기사','빅데이터분석기사','ADsP','SQLD']로 처리한다.
 사용자가 수상 내역을 구체적으로 밝히지 않으면 특정 기술에 대한 수상으로 추정하지 않는다.
 본인이 수행한 실무·프로젝트는 기술명뿐 아니라 업무, 대상, 기간, 결과를 원문대로 projects에 기록한다.
-예: 'MySQL을 2년 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어'는 두 작업을 모두 보존한다.
+직접 운영하거나 사용한 기술은 skills에도 기록한다. 작업 환경으로만 나온 기술은 projects에 남긴다.
+예: 'MySQL을 2년 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어'는 skills=['MySQL']이며 두 작업의 원문은 projects에 한 번만 기록한다.
 save_profile에서는 projects, 검색·분석·로드맵에서는 profile_update.projects를 쓴다. 개별 업무 기간은 총 경력으로 추정하지 않는다.
 공고의 요건, 타인의 작업, 앞으로 하고 싶은 일은 본인의 수행 이력으로 기록하지 않는다.
 공고 개수는 top_k로 보낸다. 보유 기술·자격증을 밝힌 것만으로 requirement_type을 지정하지 않는다.

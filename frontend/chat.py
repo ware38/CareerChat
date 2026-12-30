@@ -203,8 +203,9 @@ def main():
     history.sync(dialog)
 
     st.title("CareerChat")
-    if new_chat.button("새 대화", icon=":material/add:", width="stretch"):
-        history.switch(dialog)
+    # 저장 응답으로 본문이 다시 실행돼도 클릭이 유실되지 않도록 동기화 전에 전환한다.
+    new_chat.button("새 대화", icon=":material/add:", width="stretch", key="new_chat",
+                    on_click=history.switch, args=(dialog,))
     profile_form(dialog)
     show_history(dialog)
     history.history_list(dialog)
@@ -223,11 +224,13 @@ def main():
         show_turn(turn, dialog, i == len(dialog.turns))
 
     pending = st.session_state.pop("pending", None)
-    message = st.chat_input("희망 조건을 입력하거나 추천 공고에 대해 질문하세요", max_chars=1600)
+    message = st.chat_input("희망 조건을 입력하거나 추천 공고에 대해 질문하세요", max_chars=1600,
+                            key=f"question-{st.session_state.book['active']}")
     action = None
     if pending:
         message, action = pending
     if message:
+        new_chat.button("새 대화", icon=":material/add:", width="stretch", disabled=True, key="new_chat_busy")
         with st.spinner("답변을 준비하고 있어요."):
             fields = history.PROFILE
             before = deepcopy({k: dialog.profile.get(k) for k in fields})

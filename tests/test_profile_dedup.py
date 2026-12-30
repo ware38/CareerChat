@@ -8,6 +8,8 @@ class ProfileDedupTests(unittest.TestCase):
     work = "Python 강의를 수강했고, Java와 Spring Boot로 주문 API를 직접 개발했어"
     lock = "MySQL에서 잠금과 트랜잭션 격리수준을 테스트했어"
     short = "주문 API를 직접 개발했다."
+    dba = "MySQL 데이터베이스를 2년간 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어"
+    operation = "MySQL 데이터베이스를 2년간 운영했어"
 
     def test_recovered_sentence_wins_over_tool_variants(self):
         message = self.work + ". 내 프로필에 반영해서 이 공고 적합도를 다시 계산해줘."
@@ -51,6 +53,44 @@ class ProfileDedupTests(unittest.TestCase):
         saved = list(entries)
         self.assertEqual(visible_projects(entries), [self.lock, self.work])
         self.assertEqual(entries, saved)
+
+    def test_joined_work_replaces_completed_tool_clauses_in_either_order(self):
+        backup = "AWS RDS에서 백업과 복구를 직접 수행했습니다."
+        profile = {}
+        for work, parts in (
+            (self.dba, [self.operation, backup]),
+            (self.dba.replace("했고 ", "했고,"), [backup, self.operation[:-1] + "다."]),
+        ):
+            message = f"DBA 경력 2년이야. {work}. 나한테 맞는 DBA 공고 3개 추천해줘."
+            changes = {"projects": parts}
+            recover_profile(changes, message)
+            self.assertEqual(changes["projects"], [work])
+            remember(profile, changes, message)
+            self.assertEqual(profile["projects"], [self.dba])
+
+    def test_saved_joined_work_hides_only_adjacent_complete_clauses(self):
+        for summary in (self.operation, self.operation[:-1] + "다.", self.operation[:-1] + "습니다!"):
+            for entries in ([summary, self.dba], [self.dba, summary]):
+                saved = list(entries)
+                self.assertEqual(visible_projects(entries), [self.dba])
+                self.assertEqual(entries, saved)
+        entries = [self.operation, self.lock, self.dba]
+        self.assertEqual(visible_projects(entries), entries)
+        backup = "AWS RDS에서 백업과 복구를 직접 수행했어"
+        for entries in ([self.operation, backup, self.dba], [self.dba, backup, self.operation]):
+            self.assertEqual(visible_projects(entries), [self.dba])
+
+    def test_distinct_or_uncertain_work_is_never_an_extracted_clause(self):
+        others = [self.operation.replace("2년", "3년"), self.operation.replace("MySQL", "PostgreSQL"),
+                  "데이터베이스를 2년간 운영했어", "MySQL 데이터베이스를 운영했어",
+                  "팀원이 " + self.operation, "MySQL 데이터베이스를 2년간 운영하지 않았어"]
+        changes = {"projects": others}
+        recover_profile(changes, self.dba)
+        self.assertEqual(changes["projects"], [*others, self.dba])
+        for other in others:
+            self.assertEqual(visible_projects([other, self.dba]), [other, self.dba])
+        for other in (self.dba.replace("했고", "하고"), self.dba.replace("직접 수행했어", "못 했어")):
+            self.assertEqual(visible_projects([self.operation, other]), [self.operation, other])
 
     def test_repeated_work_can_change_speech_level(self):
         profile = {"projects": [self.lock]}
