@@ -335,6 +335,49 @@ class ChatTest(unittest.TestCase):
         d.reset()
         self.assertNotIn("_search", d.profile)
 
+    def test_resume_recommendation_keeps_conditions_without_limiting_to_first_page(self):
+        from agent.dialog import Dialog
+
+        self.jobs.search_jobs.return_value = [dict(SOURCE, role="백엔드 개발자", posting_job_id=i)
+                                              for i in range(1, 6)]
+        for mode in ("new", "within_results", "refine"):
+            with self.subTest(mode=mode):
+                d = Dialog(chat, None, None)
+                d.profile["skills"] = ["SQL"]
+                self.tool("search_jobs")
+                first = d.ask("내 이력에 맞는 서울 신입 공고를 추천해 줘.")["reply"]
+                self.assertEqual(self.requests[-1]["tool_choice"], {"type": "function", "name": "search_jobs"})
+                self.assertIn("직무적합도", first["answer"])
+                self.assertEqual(d.profile["_search"]["args"]["filters"], {"location": "서울", "career": "신입"})
+                self.tool("search_jobs", mode=mode, use_profile=False)
+                second = d.ask("서울 신입 조건은 유지하고 백엔드 개발자 공고 3개만 추천해 줘.")["reply"]
+                self.assertEqual(self.requests[-1]["tool_choice"], {"type": "function", "name": "search_jobs"})
+                args = self.jobs.search_jobs.call_args.kwargs
+                self.assertNotIn("within_ids", args)
+                self.assertEqual(args["filters"], {"location": "서울", "career": "신입", "role": "백엔드 개발자"})
+                self.assertEqual(len(second["sources"]), 3)
+                self.assertIn("직무적합도", second["answer"])
+                self.assertTrue(d.profile["_search"]["args"]["use_profile"])
+
+    def test_condition_retention_respects_list_and_general_search(self):
+        from agent.search_context import check_search_request
+
+        args = {"mode": "new"}
+        check_search_request(args, "부산 경력 조건을 유지하면서 백엔드 개발자 공고 추천해줘")
+        self.assertEqual(args["filters"], {"location": "부산", "career": "경력", "role": "백엔드 개발자"})
+        self.assertNotIn("use_profile", args)
+        previous = {"use_profile": True}
+        args = {"mode": "within_results"}
+        check_search_request(args, "그중에서 서울 신입 조건은 유지하고 인턴만 추천해줘", previous)
+        self.assertEqual(args["mode"], "within_results")
+        args = {"mode": "refine", "use_profile": True}
+        check_search_request(args, "서울 신입 조건은 유지하고 내 프로필 빼고 일반 추천으로 보여줘", previous)
+        self.assertFalse(args["use_profile"])
+        args = {"mode": "new", "use_profile": False}
+        check_search_request(args, "조건은 유지하고 싶지 않아. 새로 추천해줘", previous)
+        self.assertEqual(args["mode"], "new")
+        self.assertFalse(args["use_profile"])
+
     def test_personal_ranking_survives_expansion_and_within_results(self):
         from agent.dialog import Dialog
         d = Dialog(chat, None, None)
@@ -1378,6 +1421,16 @@ class ChatTest(unittest.TestCase):
                 chat(work + (". DBA 공고 찾아줘" if tool == "search_jobs" else "."), profile)
                 self.assertEqual(profile.get("projects"), [work])
 
+    def test_unchanged_profile_does_not_add_tool_arguments(self):
+        for name, question in (("analyze_skills", "이 공고에서 내가 충족하는 조건은 뭐야?"),
+                               ("build_roadmap", "그럼 뭘 먼저 준비할까?")):
+            with self.subTest(name=name), patch("agent.chat._execute", return_value={"status": "ok"}) as execute:
+                self.tool(name)
+                profile = {"skills": ["Python"]}
+                chat(question, profile, 42)
+                execute.assert_called_once_with(name, {}, profile, 42)
+                self.assertEqual(profile, {"skills": ["Python"]})
+
     def test_reanalysis_updates_selected_job_in_one_turn_and_preserves_duration(self):
         from functools import partial
         from agent.analysis import analyze_skills
@@ -1460,6 +1513,51 @@ class ChatTest(unittest.TestCase):
                 self.assertEqual(prior["profile"]["certificates"], [])
                 self.assertEqual(len(prior["profile"]["projects"]), 1)
         self.jobs.search_jobs.assert_not_called()
+
+    def test_web_work_after_roadmap_is_scored_from_original_sentences(self):
+        from functools import partial
+        from agent.analysis import analyze_skills
+        from agent.dialog import Dialog
+
+        requirements = [
+            "웹 표준(HTML5, CSS3, JavaScript ES6+)에 대한 이해를 갖추신 분",
+            "React, TypeScript를 활용한 프론트엔드 개발·운영 경험이 있으신 분",
+            "Git(GitHub)을 활용한 협업 경험이 있으신 분",
+        ]
+        self.jobs.get_job_detail.return_value = dict(SOURCE, requirements=[
+            dict(kind="required", name=t, evidence=t, applies_to="공통") for t in requirements])
+        first = ("공동구매 서비스에서 HTML, CSS, JavaScript로 주문 화면을 직접 개발했어. "
+                 "Git으로 형상관리도 직접 수행했어. 직무적합도 재분석 해줘")
+        second = ("HTML5, CSS3, JavaScript 강의를 수강했어. React와 TypeScript로 쇼핑몰 프론트엔드를 직접 개발하고 운영했어. "
+                  "Git(GitHub)을 활용한 협업을 직접 수행했어. 직무적합도 재분석 해줘")
+        for tool, args in [
+            ("analyze_skills", {}),
+            ("save_profile", {"skills": ["HTML", "CSS", "JavaScript", "Git"]}),
+            ("build_roadmap", {"profile_update": {"projects": ["HTML, CSS, JavaScript로 화면 개발 및 Git 협업"]}}),
+            ("get_job_detail", {}),
+            ("get_skill_stats", {"skill": "Git"}),
+        ]:
+            for message, expected in [(first, [100, 0, 50]), (second, [50, 100, 100])]:
+                with self.subTest(tool=tool, message=message):
+                    dialog = Dialog(partial(chat, delegate_actions=True), partial(analyze_skills, include_fit=True),
+                                    self.roadmap.build_roadmap)
+                    dialog.jobs, dialog.job_id, dialog.search_career = [SOURCE], 42, "신입"
+                    dialog.profile["skills"] = ["Python"]
+                    plan = dialog.ask("목표 직무적합도를 80%로 설정하고 준비 로드맵을 만들어 줘.")
+                    self.tool(tool, **args)
+                    turn = dialog.ask(message)
+                    self.assertEqual(dialog.job_id, 42)
+                    self.assertEqual(plan["analysis"]["fit"]["rate"], 0)
+                    self.assertEqual(dialog.profile["projects"], message.split(". ")[:-1])
+                    for need, score in zip(requirements, expected):
+                        self.assertIn(f"{need} · {score}점", turn["reply"]["answer"])
+                    if message == first:
+                        self.assertIn("협업 근거 확인 필요", turn["reply"]["answer"])
+                        self.assertEqual(turn["reply"]["checks"][2]["result"], "unknown")
+                        self.tool("analyze_skills")
+                        both = dialog.ask(second)["reply"]["answer"]
+                        self.assertIn("직무적합도 100%", both)
+        self.jobs.get_skill_stats.assert_not_called()
 
     def test_reanalysis_validates_update_before_saving_or_looking_up_the_job(self):
         for args in ({"profile_update": {"experience_years": -1}}, {"posting_job_id": 77}):
@@ -1613,6 +1711,66 @@ class ChatTest(unittest.TestCase):
         self.jobs.search_jobs.assert_not_called()
         self.jobs.get_job_detail.assert_not_called()
         self.jobs.get_skill_stats.assert_not_called()
+
+    def test_explicit_region_and_track_changes_override_stale_tool_filters(self):
+        from agent.dialog import Dialog
+        dialog = Dialog(chat, None, None)
+        for query, args, expected in [
+            ("서울 신입 공고 3개 찾아줘", {}, dict(location="서울", career="신입")),
+            ("서울 말고 부산 신입 공고로 바꿔줘", dict(mode="refine", filters={"location": "서울"}),
+             dict(location="부산", career="신입")),
+            ("신입 말고 경력 3년으로 바꿔줘", dict(mode="refine"),
+             dict(location="부산", career="경력", experience_years=3)),
+            ("경력직 대신 신입으로 변경해줘", dict(mode="refine"), dict(location="부산", career="신입")),
+            ("수도권 신입 인턴 공고 찾아줘", {}, dict(location="수도권", career="신입", employment_type="인턴")),
+            ("서울에서 SQL을 쓰는 신입 공고 찾아줘", {}, dict(location="서울", career="신입")),
+        ]:
+            self.tool("search_jobs", **args)
+            self.answer("목록")
+            self.assertEqual(dialog.ask(query)["reply"]["status"], "ok", query)
+            self.assertEqual(self.jobs.search_jobs.call_args.kwargs["filters"], expected, query)
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["skills"], ["SQL"])
+
+    def test_clear_certificate_filter_does_not_restore_it_or_invert_an_exclusion(self):
+        from agent.dialog import Dialog
+        dialog = Dialog(chat, None, None)
+        self.tool("search_jobs", filters={"location": "서울"})
+        self.answer("목록")
+        dialog.ask("서울 정보처리기사 우대 공고 찾아줘")
+        self.assertEqual(self.jobs.search_jobs.call_args.kwargs["certificates"], ["정보처리기사"])
+        self.tool("search_jobs", mode="refine", clear=["certificates", "requirement_type"])
+        self.answer("서울 전체")
+        dialog.ask("정보처리기사 우대 조건을 빼고 다시 찾아줘")
+        args = self.jobs.search_jobs.call_args.kwargs
+        self.assertNotIn("certificates", args)
+        self.assertNotIn("requirement_type", args)
+        self.assertEqual(args["filters"], {"location": "서울"})
+        self.jobs.search_jobs.reset_mock()
+        for query in ("정보처리기사 필수는 제외해줘", "정보처리기사 우대가 아닌 공고 찾아줘", "SQL 필수인 공고는 빼줘"):
+            self.tool("search_jobs", mode="refine", requirement_type="required")
+            self.assertIn("제외", dialog.ask(query)["reply"]["answer"])
+        self.jobs.search_jobs.assert_not_called()
+        self.assertEqual(dialog.profile["_search"]["args"]["filters"], {"location": "서울"})
+
+    def test_stats_followup_about_required_count_keeps_scope(self):
+        from agent.search_context import statistics_followup
+        scope = dict(skill="SQL", filters={"location": "서울", "career": "신입"})
+        for query in ("그중 필수인 건 몇 개야?", "그럼 필수로 요구하는 곳은 몇 건이야?"):
+            self.assertEqual(statistics_followup(query, scope), dict(scope, requirement_type="required"))
+
+    def test_explicit_counts_override_a_stale_recommendation_tool(self):
+        profile = {}
+        self.jobs.get_skill_stats.return_value = dict(skill="SQL", total=92, matched=5, rate=5/92)
+        self.tool("search_jobs", query="SQL", filters={"role": "데이터 분석"})
+        reply = chat("서울 신입 공고에서 SQL은 몇 개야?", profile)
+        self.assertEqual(reply["stats"]["total"], 92)
+        self.jobs.get_skill_stats.assert_called_once_with(
+            skill="SQL", filters={"location": "서울", "career": "신입"})
+        self.jobs.search_jobs.assert_not_called()
+        self.tool("get_skill_stats", skill="SQL", filters={"role":"데이터 분석"})
+        chat("그중 필수인 건 몇 개야?", profile)
+        self.jobs.get_skill_stats.assert_called_with(
+            skill="SQL", filters={"location":"서울","career":"신입"}, requirement_type="required")
 
     def test_empty_and_service_errors(self):
         self.assertEqual(chat("  ", {})["status"], "error")

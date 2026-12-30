@@ -2,7 +2,7 @@
 import re
 
 from rag.profile import CERTIFICATE, TECH, skill_key
-from rag.skill_match import matches, normalize, requirement
+from rag.skill_match import TOOLS, matches, normalize, requirement
 
 # '4년제'와 '2027년 졸업'은 업무 수행 기간이 아니다.
 DURATION = re.compile(r"(?<!\d)(?:\d{1,2}\s*년(?!제|도)|\d{1,3}\s*개\s*월)")
@@ -176,10 +176,14 @@ _PROJECT_BOUNDARY = re.compile(
     r"[;\n]|[.!?]\s+|(?:와|과)\s*별도로\s+|"
     r"(?<=수강|수료|이수|학습|공부)한?\s*후\b\s*,?|"
     r"(?<=강의|강좌|수업)(?:를|을|만)?\s*(?:듣고|들었고|들은\s*(?:뒤|후))\s*,?|"
-    r"(?:했지만|하고|한 뒤|했고|했으며|하며|,)\s*,?\s*(?=[a-z가-힣])"
+    r"(?:했지만|하고|한 뒤|했고|했으며|하며|[,，])\s*[,，]?\s*(?=[a-z가-힣])"
     r"(?!싶|개발|구현|운영|구성|관리|배포|테스트|설계|구축|추출|가공|분석|복구|복원|성능|백업|이관|이를)",
     re.I,
 )
+# 'HTML, CSS, JavaScript로 개발'의 기술들은 동작을 공유한다.
+# 'Python 강의 수강, Java로 개발'처럼 작업이 바뀌는 쉼표는 그대로 분리한다.
+_TOOL_NAME = rf"(?:{TECH.pattern}|{TOOLS.pattern}|(?<![a-z0-9])(?:html5|css3)(?![a-z0-9]))"
+_TOOL_COMMA = re.compile(rf"{_TOOL_NAME}[ \t]*([,，])[ \t]*(?={_TOOL_NAME})", re.I)
 TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|학습|공부|수업|업무\s*보조|참여|참관")
 _COURSE_ENDINGS = ("· 강의 수강", "· 부트캠프 수료")
 UNCERTAIN = re.compile(
@@ -193,7 +197,15 @@ def project_clauses(project):
     # 이력서의 과정명에 '직접 개발하고 ...'가 들어가도 하나의 수강 기록이다.
     if project.endswith(_COURSE_ENDINGS):
         return [project]
-    return _PROJECT_BOUNDARY.split(project)
+    if "," not in project and "，" not in project:
+        return _PROJECT_BOUNDARY.split(project)
+    keep = {m.start(1) for m in _TOOL_COMMA.finditer(project)}
+    parts, start = [], 0
+    for boundary in _PROJECT_BOUNDARY.finditer(project):
+        if boundary.start() not in keep:
+            parts.append(project[start:boundary.start()])
+            start = boundary.end()
+    return [*parts, project[start:]]
 
 
 def training_only(part):
@@ -209,6 +221,10 @@ _DB_KNOWLEDGE = re.compile(
     r"(?:이해도?|지식)(?:를|을)?\s*(?:보유|갖추|있)?(?:하신|신|는)?\s*(?:분)?"
 )
 _STACK_TERM = r"기술(?:\s*\(기술\))?"
+_GIT_TEAMWORK = re.compile(
+    r"git(?:\s*\((github|gitlab)\)|(hub|lab))?(?:을|를)?\s*(?:활용한|이용한|기반)?\s*"
+    r"협업\s*경험(?:자|이\s*(?:있는|있으신)\s*분)?"
+)
 _REST_WORK = re.compile(
     rf"(?:{_STACK_TERM}(?:\s*(?:및|와|과)\s*{_STACK_TERM})*(?:을|를)?\s*(?:활용한|기반의?)?\s*"
     r"백엔드\s*서비스\s*(?:및|와|과)\s*)?"
@@ -262,10 +278,20 @@ def technical_proof(evidence, projects):
     need = requirement(evidence)
     if not need.skills and system_project_level(evidence, projects) == "performed":
         return "met", ""
-    if not need.concepts or need.review or DURATION.search(evidence):
+    if need.review or DURATION.search(evidence):
         return None
     text = normalize(evidence).lstrip("·ㆍ•* -").rstrip(".")
     text = re.sub(r"\s*(?:필수|우대)$", "", text)
+    git = _GIT_TEAMWORK.fullmatch(text)
+    if git:
+        platform = git[1] or ("git" + git[2] if git[2] else "git")
+        for entry, actual in projects:
+            if (platform in entry and "리뷰" in actual.actions and not UNCERTAIN.search(entry)
+                    and not training_only(entry) and matches(need, actual, entry)):
+                return "met", ""
+        return "unknown", "Git으로 함께 작업한 사례와 본인이 작성하거나 리뷰한 변경 내역 확인"
+    if not need.concepts:
+        return None
     if _DB_KNOWLEDGE.fullmatch(text):
         topics = "·".join(sorted(need.concepts)).replace("격리수준", "격리 수준")
         hint = f"DB에서 {topics} 원리를 직접 테스트하거나 분석한 경험"

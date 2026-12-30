@@ -5,7 +5,7 @@ from agent.conditions import UNCERTAIN, project_clauses
 from agent.tools import LookupFilters
 from rag.profile import CERTIFICATE, TECH, skill_key
 from rag.recommend import conditions, embedding_query, requested_role
-from rag.skill_match import WORK
+from rag.skill_match import OTHER_PERSON, WORK
 
 FIT_GUIDE = "보유 기술, 자격증 또는 프로젝트 경험을 알려 주시면 직무적합도를 비교할 수 있어요."
 
@@ -18,7 +18,7 @@ CAREER_INTRO = re.compile(
 # Node.js와 1.5년의 점은 유지하고 "운영했습니다.AWS"는 두 문장으로 나눈다.
 SENTENCE = re.compile(r"[\n;!]+|(?<=[가-힣])\.|\.(?=\s|$)")
 COMPLETED = re.compile(
-    rf"(?:(?:{WORK.pattern}|수행|담당|개선|기획|진행|완료|수강|수료|이수|업무도?)(?:을|를)?\s*(?:직접\s*)?"
+    rf"(?:(?:{WORK.pattern}|리뷰|협업|수행|담당|개선|기획|진행|완료|수강|수료|이수|업무도?)(?:을|를)?\s*(?:직접\s*)?"
     r"(?:(?:했|하였|해\s*봤|맡았)(?:어요?|습니다|다|음|는데요?)|한\s*(?:경험|적)이?\s*있(?:어요?|습니다|다))"
     r"|(?:만들었|(?:강의|강좌|수업)(?:를|을|만)?\s*들었)(?:어요?|습니다|다|는데요?))(?=$|[,\s])"
 )
@@ -27,7 +27,7 @@ ACQUIRED = re.compile(
     r"(?:\s*자격증)?(?:을|를)?\s*취득(?:했|하였)(?:고|으며|어요?|습니다|다|음)(?=$|[\s,])", re.I
 )
 NOT_MY_WORK = re.compile(
-    r"팀원|동료|타인|친구|다른\s*사람|공고|지원자|채용|예시|예를\s*들|"
+    rf"{OTHER_PERSON.pattern}|공고|지원자|채용|예시|예를\s*들|"
     r"고\s*싶|하는\s*법|하기\s*위해|좋겠|(?<![가-힣])(?:안|못)\s+|"
     r"(?:공부|강의|수강|학습|시험|교육)(?:을|를)?\s*완료|"
     r"[?@]|https?://|\d{2,3}[-. ]?\d{3,4}[-. ]?\d{4}"
@@ -47,6 +47,16 @@ def _work_key(value):
     value = re.sub(r"(?<!\d)[,，]|[,，](?!\d)", " ", value)
     key = " ".join(value.casefold().split()).rstrip(".!")
     return re.sub(r"했(?:어요?|습니다|음)$", "했다", key)
+
+
+def _report_key(sentences):
+    """여러 문장을 한 번에 요약한 경우에만 주어 생략과 연결 어미의 차이를 허용한다."""
+    keys = []
+    for sentence in sentences:
+        if sentence.strip():
+            key = re.sub(r"^(?:나는|내가|저는|제가)\s+", "", _work_key(sentence))
+            keys.append(re.sub(r"했(?:으며|고)(?=\s)", "하고", key))
+    return keys
 
 
 STACK_PREFIX = re.compile(
@@ -157,10 +167,13 @@ def recover_profile(changes, message):
         if years and not re.search(r"공고|요건|조건|채용|친구|동료|팀원|타인|예시|가정|프로젝트", sentence[:years.start()]):
             if float(years[1]) > 0:
                 changes.update(career="경력", experience_years=float(years[1]))
-    # 모델이 'MySQL을 2년간 운영'만으로 기존 총경력을 덮어쓰지 않게 한다.
-    if ("experience_years" in changes and not re.search(r"경력|연차|년\s*차", message)
-            and re.search(r"\d+\s*년\s*(?:간|동안|운영|개발|담당|구축|수행|실습|수강)", message)):
-        changes.pop("experience_years")
+    # 개별 프로젝트나 교육 기간을 총경력으로 환산해 신입 전형을 덮어쓰지 않는다.
+    if (not re.search(r"경력|연차|년\s*차", message)
+            and re.search(r"(?:\d+\s*(?:년|개월|달)|(?:한|두|세|네)\s*달)"
+                          r"\s*(?:간|동안|운영|개발|담당|구축|수행|실습|수강|교육|부트캠프|프로젝트)", message)):
+        changes.pop("experience_years", None)
+        if changes.get("career") == "경력":
+            changes.pop("career")
     if changes.get("experience_years", 0) > 0:
         changes.setdefault("career", "경력")
     _recover_skills(changes, message)
@@ -170,8 +183,8 @@ def recover_profile(changes, message):
 def recover_work(changes, message):
     """도구가 기술명만 남겼을 때 취득한 자격증과 본인이 마친 작업의 원문을 보완한다."""
     originals, covered = [], set()
-    for sentence in SENTENCE.split(message):
-        part = sentence.strip()
+    sentences = [s.strip() for s in SENTENCE.split(message) if s.strip()]
+    for part in sentences:
         # '자격증 취득했고 인턴 … 업무도 했어'를 하나의 인턴 결과물로 해석하지 않는다.
         earned = ACQUIRED.match(part)
         if earned and not (UNCERTAIN.search(part) or NOT_MY_WORK.search(part)):
@@ -199,7 +212,16 @@ def recover_work(changes, message):
         covered.update(_work_key(part) for part in project_clauses(work))
         originals.append(work)
     if originals:
+        # 경험 전체가 원문으로 복구됐으면 수강과 개발을 섞은 모델 요약을 중복 채점하지 않는다.
+        if (originals == sentences[:-1] and requests_analysis(sentences[-1])
+                and re.match(r"^(?:직무\s*)?(?:적합도|재분석|다시\s*분석)", sentences[-1])):
+            changes["projects"] = originals
+            return
         projects = [p for p in changes.get("projects", []) if _work_key(p) not in covered]
+        # 한 발화의 원문 전체가 같은 순서로 복구된 경우만 묶음 요약을 제외한다.
+        if len(originals) > 1 and projects:
+            report = _report_key(originals)
+            projects = [p for p in projects if _report_key(SENTENCE.split(p)) != report]
         changes["projects"] = [*projects, *originals]
 
 

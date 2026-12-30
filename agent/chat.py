@@ -8,7 +8,7 @@ from agent.analysis import analyze_skills, get_job_detail, make_reply, scoring_p
 from agent.llm import ModelReplyError, explain_jobs, get_client, select_tool
 from agent.profile import (FIT_GUIDE, describe_search, has_fit_evidence, personalized_search,
                            recover_profile, remember, requests_analysis, search_profile)
-from agent.search_context import (check_search_request, check_statistics_request, interest_scope, merge_search,
+from agent.search_context import (KEEP_CONDITIONS, check_search_request, check_statistics_request, interest_scope, merge_search,
                                   previous_search, search_snapshot)
 from rag.recommend import requested_role, title_matches
 
@@ -16,9 +16,9 @@ from rag.recommend import requested_role, title_matches
 ASK_INTEREST = "어떤 일을 해 보고 싶으세요? 아직 모르겠다면 원하는 근무 지역이나 해 본 일 한 가지만 알려 주세요."
 JOB_WISH = re.compile(r"(?:나(?:는|도)?|저(?:는|도)?)?(?:일하고|취업하고)싶(?:어|어요|다|습니다)[.!?~]*")
 PERSONAL_REQUEST = re.compile(
-    r"(?:나한테|저한테|내게|저에게|나에게|(?:내|제)(?:스펙|조건|프로필|역량))"
+    r"(?:나한테|저한테|내게|저에게|나에게|(?:내|제)(?:스펙|조건|프로필|역량|이력(?:서)?))"
     r".{0,20}(?:맞는|맞게|적합한|어울리는|맞춰|기반으로).{0,12}(?:공고|채용|일자리|포지션).{0,10}(?:추천|찾아|보여|검색)"
-    r"|(?:공고|일자리|포지션).{0,8}(?:내|제)(?:스펙|조건|프로필|역량)에?맞(?:게|춰)(?:서)?(?:추천|찾아|보여|검색)"
+    r"|(?:공고|일자리|포지션).{0,8}(?:내|제)(?:스펙|조건|프로필|역량|이력(?:서)?)에?맞(?:게|춰)(?:서)?(?:추천|찾아|보여|검색)"
 )
 SAVE_ONLY = re.compile(r"(?:저장|기록|수정|등록)만(?!하지|말고|해두지)")
 INTRO = re.compile(
@@ -337,10 +337,17 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
     previous, ids = previous_search(profile)
     inputs, guidance = _model_context(message, profile, job_id, personal_request, study, previous, len(ids))
     last_stats = profile.pop("_last_stats", None)
-    call = select_tool(client, inputs, guidance, force_search=personal_request)
+    # 명시적인 공고 재검색은 직전 답변에서 임의로 몇 건을 추려 답하지 않도록 한다.
+    repeat_search = bool(previous and KEEP_CONDITIONS.search(message) and JOB_REQUEST.search("".join(message.split())))
+    call = select_tool(client, inputs, guidance, force_search=personal_request or repeat_search)
+    name, args = (None, {}) if isinstance(call, str) else (call.name, call.args)
+    reanalysis = job_id is not None and requests_analysis(message)
+    # 선택 공고의 적합도 재분석에서는 도구가 달라도 검증된 이력 변경분만 가져온다.
+    if reanalysis and re.search(r"적합\s*도", message):
+        update = args if name == "save_profile" else args.get("profile_update", {})
+        name, args = "analyze_skills", {"profile_update": update}
     # 명시적인 통계 후속 질문은 앞서 추천한 공고 목록으로 범위가 바뀌지 않게 한다.
-    is_stats = not isinstance(call, str) and call.name in ("get_skill_stats", "summarize_jobs")
-    stats = call.args if is_stats else {}
+    stats = args if name in ("get_skill_stats", "summarize_jobs") else {}
     check_statistics_request(stats, message, last_stats)
     if stats:
         tool = "summarize_jobs" if "group_by" in stats else "get_skill_stats"
@@ -349,16 +356,13 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
             profile["_last_stats"] = stats
         return reply
 
-    reanalysis = job_id is not None and requests_analysis(message)
-    if isinstance(call, str):
+    if name is None:
         if not reanalysis:
             return make_reply("ok", call)
         # 모델이 설명만 돌려줘도 선택한 공고의 점수는 실제 이력으로 다시 계산한다.
         name, args = "analyze_skills", {}
-    else:
-        name, args = call.name, call.args
     if name in ("save_profile", "search_jobs", "analyze_skills", "build_roadmap"):
-        changes = args if name == "save_profile" else args.setdefault("profile_update", {})
+        changes = args if name == "save_profile" else args.pop("profile_update", {})
         recover_profile(changes, message)
         if SAVE_ONLY.search("".join(message.split())):
             # 직전에 희망 조건을 물었더라도 저장만 요청하면 추천을 이어가지 않는다.
@@ -370,6 +374,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         # 직전에 로드맵을 요청했더라도 새 경험과 재분석 요청은 선택한 공고에 적용한다.
         if reanalysis and changes:
             name = "analyze_skills"
+        if name == "search_jobs" and changes:
+            args["profile_update"] = changes
         if name in ("analyze_skills", "build_roadmap") and job_id is not None and changes:
             remember(profile, changes, message)
     if delegate_actions and name in ("analyze_skills", "build_roadmap"):
@@ -378,7 +384,8 @@ def _chat(client, message, profile, job_id, personal_request, study, delegate_ac
         return _references(message, args["role"], profile)
     interest = interest_scope(message) if profile.get("_asking_interest") else {}
     if name == "search_jobs":
-        check_search_request(args, message)
+        if hint := check_search_request(args, message, previous):
+            return make_reply("ok", hint)
         args = merge_search(args, previous, ids)
         if args is None:
             return make_reply("ok", "이어갈 공고 목록이 없어요. 희망 조건을 알려 주시면 새로 찾을게요.")

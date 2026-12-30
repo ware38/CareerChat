@@ -29,6 +29,47 @@ class DialogTest(unittest.TestCase):
                  "2번 로드맵": 2, "SQL 3번 틀렸어": None, "면접은 3번": None, "안녕": None}
         self.assertEqual({k: picked_number(k) for k in cases}, cases)
 
+    def test_compare_then_switch_to_another_recommendation(self):
+        self.dialog.jobs = [
+            dict(posting_job_id=n, company=f"회사{n}", role="개발자", excerpt=f"요건{n}", similarity=.6)
+            for n in (101, 201, 301)
+        ]
+        self.dialog.profile["skills"] = ["Java"]
+        self.dialog.search_career = "신입"
+        def analyze(job_id, profile):
+            self.assertEqual(profile["career"], "신입")
+            self.calls.append(job_id)
+            rate = {101: None, 201: 0., 301: .5}[job_id]
+            return dict(notice("평가", "ok"), fit=dict(rate=rate, summary=f"적합도 {rate}", items=[]))
+        self.dialog.analyze = analyze
+        turn = self.dialog.ask("1번 공고랑 2번 공고 중 어디가 나한테 더 잘 맞아?")
+        self.assertIn("보류", turn["reply"]["answer"])
+        self.assertEqual(self.calls, [101, 201])
+        self.assertIsNone(self.dialog.job_id)
+        self.assertEqual(turn["job_numbers"], [1, 2])
+        better = self.dialog.ask("3번과 2번을 비교해줘")
+        self.assertIn("3번의 직무적합도가 더 높아요", better["reply"]["answer"])
+        self.assertEqual(better["job_numbers"], [3, 2])
+        why = self.dialog.ask("그럼 2번은? 왜 추천했어?")
+        self.assertEqual(why["job_numbers"], [2])
+        self.assertIn("회사201", why["reply"]["answer"])
+        self.assertEqual(why["reply"]["sources"][0]["excerpt"], "요건201")
+        self.assertEqual(self.dialog.job_id, 201)
+        self.assertEqual(len(self.dialog.jobs), 3)
+        self.assertEqual(self.dialog.ask("1번과 9번 비교해줘")["reply"]["status"], "no_data")
+        self.assertEqual(self.dialog.job_id, 201)
+        self.assertEqual(picked_number("1번 공고 말고 3번"), 3)
+        self.assertIsNone(picked_number("면접 2번은 봤어"))
+
+    def test_compare_without_profile_or_jobs(self):
+        question = "1번이랑 2번 비교해줘"
+        self.assertIn("먼저 공고", self.dialog.ask(question)["reply"]["answer"])
+        self.dialog.ask("공고 추천해줘")
+        answer = self.dialog.ask(question)["reply"]["answer"]
+        self.assertIn("보유 기술", answer)
+        self.assertNotIn("0%", answer)
+        self.assertEqual(self.calls, [])
+
     def test_다른_번호의_분석을_요청하면_이전_공고를_쓰지_않는다(self):
         self.dialog.ask("공고 추천해줘")
         self.dialog.ask("1번 공고", action="analyze")
@@ -119,6 +160,9 @@ class DialogTest(unittest.TestCase):
         self.dialog.ask("신입 공고 추천해줘")
         turn = self.dialog.ask("두 번째 공고에서 내가 충족하는 조건은 뭐야?")
         self.assertEqual(turn["reply"]["sources"][0]["posting_job_id"], 201)
+        # 한글 서수도 숫자 번호처럼 분석을 바로 호출한다. 로드맵은 같은 공고로 다시 평가한다.
+        self.assertEqual(self.calls, [(201, [])])
+        self.calls.clear()
         turn = self.dialog.ask("그럼 뭘 먼저 준비해야 해? 자격증 일정도 알려줘")
         self.assertEqual((self.calls, turn["plan"]["answer"]), ([(201, [])], "계획"))
 

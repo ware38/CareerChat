@@ -105,8 +105,8 @@ def show_excerpt(excerpt):
             st.text("\n".join(lines[3:]))
 
 
-def show_jobs(rows, dialog, latest, related_ids=None):
-    for i, row in enumerate(rows, 1):
+def show_jobs(rows, dialog, latest, related_ids=None, numbers=None):
+    for i, row in zip(numbers or range(1, len(rows) + 1), rows):
         with st.container(border=True):
             st.markdown(f"**{i}. {row['company']} · {row['role']}**")
             details = [row["location"], row["career"], row["employment_type"]]
@@ -119,7 +119,7 @@ def show_jobs(rows, dialog, latest, related_ids=None):
             with st.container(horizontal=True):
                 if row["source_url"]:
                     st.link_button("공고 원문", row["source_url"])
-                if latest and dialog.jobs == rows:
+                if latest and 1 <= i <= len(dialog.jobs) and dialog.jobs[i - 1]["posting_job_id"] == row["posting_job_id"]:
                     key = f"{len(dialog.turns)}-{i}"
                     if st.button("지원 조건 분석", key=f"pick{key}"):
                         queue(f"{i}번째 공고에서 내가 충족하는 조건은 뭐야?", "analyze")
@@ -183,7 +183,7 @@ def show_turn(turn, dialog, latest, *, number=None):
                     if row["url"]:
                         st.link_button("원문 확인", row["url"])
         else:
-            show_jobs(reply["sources"], dialog, latest, reply.get("related_job_ids"))
+            show_jobs(reply["sources"], dialog, latest, reply.get("related_job_ids"), turn.get("job_numbers"))
         if reply["stats"]:
             s = reply["stats"]
             st.caption(f"{s['skill']} 언급: 모집 직무 {s['total']}개 중 {s['matched']}개")

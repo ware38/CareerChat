@@ -1,12 +1,62 @@
 """실제 검수본에서 발견한 직무·기술 표기 변형과 복합 조건의 회귀 사례."""
 import unittest
 
+from agent.conditions import project_clauses
 from agent.fit import assess_fit
 from rag.occupations import role_category
 from rag.skill_match import matches, parse, requirement
 
 
 class SkillMatchTest(unittest.TestCase):
+    def test_tool_list_shares_an_action_but_separate_work_does_not(self):
+        web = "웹 표준(HTML5, CSS3, JavaScript ES6+)에 대한 이해를 갖추신 분"
+        front = "React, TypeScript를 활용한 프론트엔드 개발·운영 경험이 있으신 분"
+        checks = [dict(kind="required", name=t, evidence=t, result="unknown") for t in (web, front)]
+        for tools in ("HTML, CSS, JavaScript", "HTML5,CSS3,JavaScript", "HTML·CSS·JavaScript",
+                      "HTML5，CSS3，JavaScript", "HTML, CSS 및 JavaScript"):
+            with self.subTest(tools=tools):
+                work = f"공동구매 서비스에서 {tools}로 주문 화면을 직접 개발했어"
+                self.assertEqual(project_clauses(work), [work])
+                self.assertEqual(assess_fit(checks, {"projects": [work]}).items[0].score, 100)
+        for project, expected in [
+            ("HTML5, CSS3, JavaScript 강의를 수강했고, React, TypeScript로 쇼핑몰을 개발하고 운영했어", [50, 100]),
+            ("HTML, CSS, JavaScript 강의 수강, React와 TypeScript로 쇼핑몰 개발 및 운영", [50, 100]),
+            ("HTML, CSS로 개발했고, JavaScript로 다른 화면을 개발했어", [0, 0]),
+            ("React로 개발하고, TypeScript로 운영했어", [0, 0]),
+            ("팀원이 HTML, CSS, JavaScript로 화면을 개발했어", [0, 0]),
+            ("HTML, CSS, JavaScript로 화면을 개발하고 싶어", [0, 0]),
+        ]:
+            with self.subTest(project=project):
+                fit = assess_fit(checks, {"projects": [project]})
+                self.assertEqual([i.score for i in fit.items], expected)
+
+    def test_git_usage_is_partial_and_collaboration_or_review_is_direct(self):
+        evidence = "Git(GitHub)을 활용한 협업 경험이 있으신 분"
+        check = dict(kind="required", name=evidence, evidence=evidence, result="unknown")
+        for project, score in [
+            ("GitHub에서 팀원들과 풀 리퀘스트로 코드를 리뷰했고, Docker로 서비스를 AWS EC2에 배포한 뒤 한 달간 운영했어", 100),
+            ("GitHub에서 PR을 리뷰했어", 100),
+            ("GitLab에서 동료와 Merge Request로 코드 리뷰를 진행했습니다", 100),
+            ("Git으로 형상관리도 직접 수행했어", 50),
+            ("Git으로 버전을 관리했어", 50),
+            ("GitHub를 이용해 버전 관리를 수행했어", 50),
+            ("Git으로 형상관리를 하고 싶어", 0),
+            ("다른 팀원이 Git으로 형상관리를 수행했어", 0),
+            ("Git으로 협업했어", 100),
+            ("GitHub에서 팀원들과 협업했어", 100),
+            ("GitHub Actions로 테스트를 자동화했어", 0),
+            ("GitHub에 소스 코드를 공개했어", 0),
+            ("GitHub에서 PR로 코드 리뷰를 받았어", 0),
+            ("GitHub에서 팀원들이 PR로 코드를 리뷰했어", 0),
+            ("GitHub에서 PR로 코드를 리뷰하지 않았어", 0),
+            ("GitHub에서 PR로 코드를 리뷰하고 싶어", 0),
+            ("GitHub에서 PR을 작성하고 제품을 리뷰했어", 0),
+            ("GitHub에 문서를 작성했어. 팀원들과 PR로 코드를 리뷰했어", 0),
+        ]:
+            with self.subTest(project=project):
+                result = assess_fit([check], {"projects": [project]})
+                self.assertEqual(result.items[0].score, score)
+
     def test_job_domain_does_not_override_job_function(self):
         for title, expected in [
             ("정보보안 솔루션 영업 신입", "영업"),

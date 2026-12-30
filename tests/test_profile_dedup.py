@@ -11,6 +11,51 @@ class ProfileDedupTests(unittest.TestCase):
     dba = "MySQL 데이터베이스를 2년간 운영했고 AWS RDS에서 백업과 복구를 직접 수행했어"
     operation = "MySQL 데이터베이스를 2년간 운영했어"
 
+    def test_team_project_keeps_personal_work_without_changing_career(self):
+        sentences = [
+            "부트캠프에서 3개월 동안 팀원 4명과 공동구매 웹 서비스를 개발했어",
+            "나는 Java와 Spring Boot로 주문·결제 REST API를 직접 구현하고, MySQL로 주문·결제 테이블을 설계했어",
+            "SQL로 월별 매출을 집계하는 쿼리도 작성했어",
+            "GitHub에서 팀원들과 풀 리퀘스트로 코드를 리뷰했고, Docker로 서비스를 AWS EC2에 배포한 뒤 한 달간 운영했어",
+        ]
+        message = ". ".join(sentences) + ". 이 경험을 내 프로필에 반영해서 방금 선택한 공고의 직무적합도를 다시 계산해 줘."
+        summary = (
+            "부트캠프에서 3개월 동안 팀원 4명과 공동구매 웹 서비스를 개발했습니다. "
+            "Java와 Spring Boot로 주문·결제 REST API를 직접 구현했으며, MySQL로 주문·결제 테이블을 설계했습니다. "
+            "SQL로 월별 매출을 집계하는 쿼리도 작성했습니다. "
+            "GitHub에서 팀원들과 풀 리퀘스트로 코드를 리뷰했고, Docker로 서비스를 AWS EC2에 배포한 뒤 한 달간 운영했습니다."
+        )
+        profile = {"career": "신입", "projects": [self.work]}
+        for changes in ({}, {"experience_years": .25, "career": "경력"},
+                        {"projects": [summary, sentences[1], sentences[2]]}):
+            recover_profile(changes, message)
+            self.assertEqual(changes["projects"], sentences)
+            remember(profile, changes, message)
+            self.assertEqual(profile, {"career": "신입", "projects": [self.work, *sentences]})
+
+    def test_summary_with_other_evidence_is_preserved(self):
+        message = f"{self.lock}. {self.operation}."
+        for summary in (message.replace("2년", "3년"), message.replace("MySQL", "PostgreSQL"),
+                        f"팀원이 {message}", message + " Redis로 캐시를 구현했어."):
+            changes = {"projects": [summary]}
+            recover_profile(changes, message)
+            self.assertEqual(changes["projects"], [summary, self.lock, self.operation])
+
+    def test_joint_review_does_not_include_another_persons_work_or_a_plan(self):
+        for prefix in ("팀원이", "팀원 4명이", "팀원들이", "동료가", "친구가"):
+            changes = {}
+            recover_profile(changes, f"GitHub에서 {prefix} PR 코드를 리뷰했어.")
+            self.assertNotIn("projects", changes)
+        for action in ("리뷰하지 않았어", "리뷰하고 싶어", "리뷰할 계획이야"):
+            changes = {}
+            recover_profile(changes, f"GitHub에서 팀원들과 PR 코드를 {action}.")
+            self.assertNotIn("projects", changes)
+        work = "GitHub에서 팀원들과 PR 코드를 리뷰했어"
+        changes = {}
+        recover_profile(changes, f"총 경력 2년이야. 부트캠프에서 3개월간 개발했어. {work}.")
+        self.assertEqual((changes["career"], changes["experience_years"]), ("경력", 2))
+        self.assertIn(work, changes["projects"])
+
     def test_recovered_sentence_wins_over_tool_variants(self):
         message = self.work + ". 내 프로필에 반영해서 이 공고 적합도를 다시 계산해줘."
         profile = {}

@@ -114,6 +114,44 @@ def _summarize(role, checks, fit, notes):
     return "\n".join(" ".join(line.split()) for line in lines)
 
 
+def focused_summary(analysis, focus):
+    """같은 판정에서 충족한 요건과 보완할 역량을 따로 설명한다."""
+    checks, fit = analysis["checks"], analysis["fit"]
+    role = analysis["sources"][0]["role"]
+    lines = [f"{role} 지원 요건을 비교했습니다."]
+    items = [i for i in fit["items"] if checks[i["check_index"]]["result"] != "met"]
+    if focus == "met":
+        met = [c for c in checks if c["result"] == "met"]
+        lines.append(f"현재 이력으로 충족이 확인된 요건은 {len(met)}건이에요." if met else
+                     "현재 이력만으로 충족이 확인된 요건은 없어요.")
+        for check in met:
+            label = "필수" if check["kind"] == "required" else "우대"
+            lines.append(f"- {label} · {check['evidence']}")
+        credited = [i for i in items if i["score"] > 0]
+        if credited:
+            lines.extend(["", "다음 역량은 적합도에 반영했어요. 해당 요건 전체를 충족하는지는 추가 확인이 필요해요."])
+            lines.extend(f"- {i['name']} · {i['score']}점 ({i['reason']})" for i in credited)
+    else:
+        missing = [c["evidence"] for c in checks if c["kind"] == "required" and c["result"] == "unmet"]
+        missing.extend(i["name"] for i in items if i["score"] == 0 and i["has_evidence"]
+                       and checks[i["check_index"]]["result"] == "unknown")
+        unverified = [i["name"] for i in items if i["score"] == 0 and not i["has_evidence"]]
+        partial = [i["name"] for i in items if 0 < i["score"] < 100]
+        if missing:
+            lines.append("먼저 공고에서 필수로 지정한 다음 조건을 보완하세요.")
+            lines.extend(f"- {name}" for name in missing)
+        if unverified:
+            lines.extend(["", "이력에서 아직 근거를 찾지 못한 역량이에요. 경험이 있다면 맡은 작업과 결과물을 적어 주세요."])
+            lines.extend(f"- {name}" for name in unverified)
+        if partial:
+            lines.extend(["", "다음 역량은 일부 근거가 있어요. 직접 구현하거나 적용한 사례로 보완해 보세요."])
+            lines.extend(f"- {name}" for name in partial)
+        if not (missing or unverified or partial):
+            lines.append("현재 평가에서 보완이 필요한 필수 역량은 확인되지 않았어요. 아래에서 개별 지원 조건을 확인하세요.")
+    lines.extend(["", fit["summary"]])
+    return "\n".join(" ".join(line.split()) for line in lines)
+
+
 def scoring_profile(profile):
     """기본·예비 후보가 공유할 근거를 요청용 복사본에만 넣는다."""
     if isinstance(profile.get("_fit_evidence"), FitEvidence):

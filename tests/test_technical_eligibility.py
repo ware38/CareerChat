@@ -14,6 +14,50 @@ BACKEND_WORK = "Java와 Spring Boot로 백엔드 서비스와 REST API를 직접
 
 
 class TechnicalEligibilityTest(unittest.TestCase):
+    def test_git_review_proves_collaboration_only_for_the_named_tool(self):
+        need = "Git(GitHub)을 활용한 협업 경험이 있으신 분"
+        work = "GitHub에서 팀원들과 풀 리퀘스트로 코드를 리뷰했고, Docker로 서비스를 AWS EC2에 배포했어."
+        self.assertEqual(self.analyze(need, work, "met"), [100])
+        for other in (work.replace("팀원들과", "팀원들이"), work.replace("GitHub", "GitLab"),
+                      "GitHub Actions로 테스트 자동화", "GitHub에서 PR로 코드를 리뷰하고 싶어"):
+            self.analyze(need, other, "unknown")
+        self.analyze(need + " 및 리더 경험", work, "unknown")
+
+    def test_selected_job_distinguishes_confirmed_conditions_gaps_and_plan(self):
+        git = "Git(GitHub)을 활용한 협업 경험이 있으신 분"
+        job = dict(role="백엔드", company="예시", posting_job_id=101, requirements=[
+            dict(kind="required", name=text, evidence=text, applies_to="공통") for text in (BACKEND, git)
+        ])
+        dialog = Dialog(None, partial(analyze_skills, job=job, include_fit=True),
+                        lambda *_: dict(status="ok", answer="준비 계획"))
+        dialog.jobs = [job]
+        dialog.profile["projects"] = [BACKEND_WORK]
+        met = dialog.ask("방금 추천한 1번 공고에서 내가 충족하는 조건은 뭐야?")
+        gaps = dialog.ask("이 공고에 지원하려면 어떤 역량을 보완해야 해?")
+        plan = dialog.ask("목표 직무적합도를 80%로 설정하고 준비 로드맵을 만들어 줘.")
+        self.assertIn(BACKEND, met["reply"]["answer"])
+        self.assertNotIn(git, met["reply"]["answer"])
+        self.assertIn(git, gaps["reply"]["answer"])
+        self.assertNotIn(BACKEND, gaps["reply"]["answer"])
+        self.assertIn("근거를 찾지 못한", gaps["reply"]["answer"])
+        self.assertEqual(met["reply"]["checks"], gaps["reply"]["checks"])
+        self.assertEqual(len(gaps["check_notes"]), 2)
+        self.assertEqual((dialog.job_id, dialog.goal, plan["plan"]["answer"]), (101, 80, "준비 계획"))
+        # 한 문장 안의 백엔드 서비스와 REST API는 각각 하나의 세부 역량이다.
+        self.assertEqual(plan["analysis"]["fit"]["rate"], 2 / 3)
+
+    def test_partial_score_does_not_mean_a_confirmed_condition(self):
+        job = dict(role="개발", posting_job_id=1, requirements=[
+            dict(kind="required", name=BACKEND, evidence=BACKEND, applies_to="공통")
+        ])
+        dialog = Dialog(None, partial(analyze_skills, job=job, include_fit=True), None)
+        dialog.jobs = [job]
+        dialog.profile["projects"] = ["Java와 Spring Boot로 주문 API를 직접 개발했어"]
+        answer = dialog.ask("방금 추천한 1번 공고에서 내가 충족하는 조건은 뭐야?")["reply"]["answer"]
+        self.assertIn("충족이 확인된 요건은 없어요", answer)
+        self.assertIn("100점", answer)
+        self.assertIn("추가 확인", answer)
+
     def analyze(self, evidence, project, expected, **extra):
         req = dict(kind="required", name=evidence, evidence=evidence, applies_to="공통")
         job = dict(posting_job_id=101, role="개발", requirements=[req])

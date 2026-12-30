@@ -50,6 +50,17 @@ WORK = re.compile(r"설계|구축|구성|개발|구현|작성|추출|가공|정�
 CONCEPT = re.compile(r"커널|아키텍처|옵티마이저|잠금|격리수준|브라우저|(?<![a-z0-9])rest(?= api)|(?<![a-z0-9])http(?![a-z0-9]|://)")
 ACTION_CHOICE = re.compile(r"(?:" + WORK.pattern + r")\s*(?:또는|혹은)\s*(?:" + WORK.pattern + r")")
 USAGE = re.compile(r"사용|활용|이용|적용|실습|수행|경험|쿼리|다뤄|다루|해봤")
+# '팀원 4명과', '팀원들과'는 동반 표현이다. '팀원이', '팀원들이' 등은 본인 근거로 쓰지 않는다.
+OTHER_PERSON = re.compile(r"(?:팀원|동료)(?!들?(?:\s*\d+\s*명)?(?:과|와)(?:\s|$))|타인|친구|다른\s*사람")
+GIT_TOOL = re.compile(r"(?<![a-z0-9])git(?:hub|lab)?(?![a-z0-9])")
+GIT_COLLABORATION = re.compile(
+    r"협업(?:을|도)?\s*(?:직접\s*)?(?:(?:수행|진행)(?:을)?\s*)?"
+    r"(?:했|하였|해\s*봤)(?:어요?|습니다|다|음|고|으며)[.!]?$")
+# '코드를 리뷰했고, ...'는 project_clauses에서 '코드를 리뷰'로 끊긴다.
+PULL_REVIEW = re.compile(
+    r"(?:(?<![a-z0-9])(?:pr|mr|(?:pull|merge)[ -]?request)(?![a-z0-9])|(?:풀|머지)\s*리퀘스트)"
+    r"(?:로|에서|의|을|를)?\s*(?:코드를\s*리뷰|(?:코드(?:를)?\s*)?리뷰(?:를)?\s*(?:진행|수행)?"
+    r"(?:했|하였)(?:어요?|습니다|다|음|고|으며))[.!]?$")
 TOGETHER = re.compile(r"\s*(?:및|그리고|(?:와|과)\s+|\s+and\s+)\s*")
 CHOICE = re.compile(r"또는|혹은|중\s*(?:하나|[1한])|택\s*1|\bor\b", re.I)
 
@@ -135,6 +146,15 @@ def parse(text):
     text = normalize(text)
     skills = _skills(text)
     actions = set(WORK.findall(text))
+    # GitHub 주소나 Actions 자동화만으로는 Git 협업을 인정하지 않는다.
+    if (GIT_TOOL.search(text) and not OTHER_PERSON.search(text)
+            and not re.search(r"https?://|예시|가정|예를\s*들", text)):
+        if PULL_REVIEW.search(text):
+            skills.update(("git", "collaboration"))
+            actions.add("리뷰")
+        elif GIT_COLLABORATION.search(text):
+            skills.update(("git", "collaboration"))
+            actions.add("협업")
     if "개발" in actions or "구현" in actions:
         actions -= {"구현"}
         actions.add("개발")

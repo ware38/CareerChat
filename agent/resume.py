@@ -11,6 +11,8 @@ import zipfile
 from xml.etree import ElementTree
 
 from agent.certificates import find_certificates
+from agent.conditions import UNCERTAIN
+from rag.skill_match import OTHER_PERSON
 
 TYPES = ["자격증", "강의", "부트캠프", "인턴", "프로젝트", "개인 프로젝트", "수상"]
 PERIOD = {"부트캠프", "인턴", "프로젝트", "개인 프로젝트"}  # 기간과 결과물을 적는 이력. 강의와 자격증에는 쓰지 않는다
@@ -25,6 +27,7 @@ RULES = """너는 이력서에서 증명할 수 있는 이력만 찾아 정리�
 - '파이썬 능숙', 'SQL 상'처럼 스스로 평가한 문장은 이력이 아니므로 넣지 않는다.
 - name은 이력서에 적힌 이름을 글자 그대로 복사한다.
 - skills는 그 이력에서 배우거나 썼다고 적힌 기술과 한 일을 넣는다. 예: Python, SNS 콘텐츠 기획. 없으면 빈 목록이다.
+- 프로젝트에서 직접 만든 API는 원문에 적힌 방식을 유지한다. REST API를 단순 API로 줄이거나 API를 REST API로 확대하지 않는다.
 - start와 end는 기간이 있을 때만 YYYY-MM으로 쓴다. '8주', '6개월'처럼 길이가 적혀 있으면 duration에 그대로 복사한다.
 - gpa와 gpa_scale은 전체 평균 학점과 만점이다. '3.8/4.5'는 3.8과 4.5다. 없으면 null이다.
 - 기간은 그 활동에 적힌 것만 쓴다. 학교 재학 기간을 강의의 기간으로 쓰지 않는다.
@@ -117,16 +120,44 @@ def _months(item, source):
 
 def _in_source(skill, source):
     """'SNS 콘텐츠 기획'처럼 조사를 뺀 표현도 낱말이 모두 원문에 있으면 인정한다."""
-    words = [_squash(w) for w in skill.split()]
-    return bool(words) and all(w in source for w in words)
+    words = skill.casefold().split()
+    # JavaScript와 SQLD에서 Java와 SQL 실무 역량을 만들어 내지 않는다.
+    return bool(words) and all(
+        re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", source) if w.isascii()
+        else w in _squash(source) for w in words)
 
 
-NOT_YET = re.compile(r"예정|준비|필기|불합격|목표|희망|계획|공부|응시|대비|학습")
+def _project_source(text, name):
+    """날짜·이름·작업이 한 행에 있는 표에서는 다른 행의 기술과 기간을 가져오지 않는다."""
+    lines = text.splitlines()
+    matches = [i for i, line in enumerate(lines) if _squash(name) in _squash(line)]
+    if len(matches) != 1 or "|" not in lines[matches[0]]:
+        return text
+    start = matches[0]
+    end = start + 1
+    while end < len(lines) and re.match(r"\s*[-*•·▪]", lines[end]) and "|" not in lines[end]:
+        end += 1
+    block = "\n".join(lines[start:end])
+    return block if _squash(block).partition(_squash(name))[2].strip("|") else text
 
 
-def _is_not_yet(name, text):
+NOT_YET = re.compile(r"예정|준비|필기|불합격|목표|희망|계획|공부|응시|대비|학습|미\s*(?:취득|보유|소지)|취득\s*실패|만료")
+
+
+def _certificate_lines(text):
+    """한 줄에 자격증 상태가 섞여 있으면 다음 자격증부터 나눠 읽는다."""
+    for line in text.splitlines():
+        names = find_certificates(line)
+        if len(names) > 1 and NOT_YET.search(line) and re.search(r"취득|보유|소지|최종\s*합격", line):
+            titles = "|".join(map(re.escape, names))
+            yield from re.split(rf"[,;/·|]\s*(?={titles})", line, flags=re.I)
+        else:
+            yield line
+
+
+def _is_not_yet(name, records):
     """이름이 나온 줄이 모두 '응시 예정', '필기 합격'처럼 아직 따지 않았다는 내용인지."""
-    lines = [line for line in text.splitlines() if _squash(name) in _squash(line)]
+    lines = [line for line in records if _squash(name) in _squash(line)]
     return bool(NOT_YET.search(name)) or bool(lines) and all(NOT_YET.search(line) for line in lines)
 
 
@@ -136,10 +167,48 @@ def with_level(name, text):
     return f"{name} {level[1]}급" if level else name
 
 
-def _missed_certificates(text, rows):
+def _dated_certificates(text):
+    """자격증 표에 취득일과 함께 적힌 영문 정식명과 괄호 안 약칭을 연결한다."""
+    section = False
+    for line in map(str.strip, text.splitlines()):
+        if not line:
+            continue
+        if _squash(line) in {"자격증", "보유자격증"}:
+            section = True
+            continue
+        if not section:
+            continue
+        if not re.match(r"^\d{4}[./-]\d{1,2}\s*\|", line):
+            section = False
+            continue
+        if NOT_YET.search(line) or find_certificates(line):
+            continue
+        title = line.partition("|")[2].strip()
+        match = re.fullmatch(r"([A-Za-z0-9.+-]+ [A-Za-z0-9 .+-]+?)\s*\(([A-Z][A-Z0-9 -]{1,20})\)", title)
+        if match:
+            yield match[1].strip(), {_squash(title), _squash(match[2])}
+
+
+def _certificate_aliases(records, dated):
+    """DB에 병기된 약칭과 정식명이 원문에도 쌍으로 나올 때만 하나로 합친다."""
+    aliases = {key: title for title, keys in dated for key in keys}
+    titles = {"SQLD": "SQL 개발자", "SQLP": "SQL 전문가", "ADsP": "데이터분석 준전문가", "ADP": "데이터분석 전문가"}
+    for line in records:
+        for short in find_certificates(line):
+            if short in titles:
+                full = titles[short]
+                for label in (f"{short}({full})", f"{full}({short})"):
+                    if _squash(label) in _squash(line):
+                        aliases[_squash(label)] = aliases[_squash(full)] = short
+            elif not NOT_YET.search(line):
+                aliases[_squash(short)] = with_level(short, line)
+    return aliases
+
+
+def _missed_certificates(records, rows):
     """AI가 빠뜨린 자격증을 이름 목록으로 한 번 더 찾는다. 아직 따지 않은 것은 넣지 않는다."""
     known = " ".join(r["name"] for r in rows if r["type"] == "자격증")
-    for line in text.splitlines():
+    for line in records:
         if NOT_YET.search(line):
             continue
         for name in find_certificates(line):
@@ -156,6 +225,39 @@ def _grade(data, text):
     return (float(gpa), float(scale)) if valid else (None, None)  # AI가 4.0을 정수 4로 줄 때가 있다
 
 
+def _career(text, inferred):
+    """지원 전형과 명시한 총경력만 보존한다. 교육·프로젝트 기간은 합산하지 않는다."""
+    tracks = set(re.findall(r"(?:(?:지원\s*(?:구분|전형|유형)|경력\s*구분)\s*[:：|]?\s*|[（(]\s*|(?<!신입)[·|]\s*)"
+                            r"(신입|경력)(?=\s*(?:$|[)）|]))", text, flags=re.M))
+    tracks.update(re.findall(r"(?<![가-힣·/])(신입|경력)\s*지원자?\s*$", text, flags=re.M))
+    if re.search(r"^\s*신입(?:직)?(?:\s*$|\s+(?!또는|및|경력|무관)[가-힣A-Za-z])", text, re.M):
+        tracks.add("신입")
+    track = next(iter(tracks)) if len(tracks) == 1 else inferred
+    totals = re.findall(r"(?:^|[|·,/])\s*총\s*경력\s*[:：|]?\s*(\d{1,2}(?:\.\d+)?)\s*년"
+                        r"(?:\s*(\d{1,2})\s*개월)?(?=\s*(?:$|[|·,/]))", text, flags=re.M)
+    if len(totals) == 1 and "신입" not in tracks:
+        years, months = totals[0]
+        if int(months or 0) < 12 and not (months and "." in years):
+            total = float(years) + int(months or 0) / 12
+            if total > 0:
+                return dict(career="경력", experience_years=total)
+    return dict(career=track)
+
+
+def _project_skills(text, name, skills):
+    """프로젝트 표의 같은 행에 구현 사실이 명시된 경우에만 누락된 API 방식을 복원한다."""
+    if any("restapi" in _squash(s) for s in skills):
+        return skills
+    rows = [line for line in text.splitlines() if _squash(name) in _squash(line)]
+    if len(rows) != 1 or UNCERTAIN.search(rows[0]) or OTHER_PERSON.search(rows[0]):
+        return skills
+    row = rows[0]
+    if (re.search(r"참관|보조|예시|강의|수업|학습|지원자|담당자|[?]", row)
+            or not re.search(r"\bREST\s+API를?\s*(?:직접\s*)?(?:구현|개발)(?:하고|했|하였|함|[.,]|$)", row, re.I)):
+        return skills
+    return [*skills, "REST API"]
+
+
 def extract(text, client):
     """이력서 글 → dict(major, gpa, gpa_scale, career, evidence). 원문에 없는 이름과 기술은 버린다."""
     # 일부 PDF는 이모지 같은 글자가 깨져 나와 그대로는 전송할 수 없다
@@ -165,22 +267,39 @@ def extract(text, client):
         model=os.getenv("LLM_MODEL", "gpt-4o-mini"), instructions=RULES, input=text, store=False,
         text=dict(format=dict(type="json_schema", name="resume", strict=True, schema=SCHEMA)))
     data, source, seen, rows = json.loads(response.output_text), _squash(text), set(), []
+    records = list(_certificate_lines(text))
+    dated = list(_dated_certificates(text))
+    aliases = _certificate_aliases(records, dated)
     for item in data["items"]:
         name = re.sub(r"(\d)\s+급", r"\1급", " ".join(item["name"].split()))  # PDF에서 벌어진 '1 급'
+        if item["type"] == "자격증":
+            name = re.sub(r"(?:\s+|\s*\()(?:(?:최종\s*)?합격|취득|보유|소지)\)?$", "", name).strip()
+            name = aliases.get(_squash(name), name)
         key = (item["type"], _squash(name))
         if not name or key[1] not in source or key in seen:
             continue
-        if item["type"] == "자격증" and _is_not_yet(name, text):
+        if item["type"] == "자격증" and _is_not_yet(name, records):
             continue
         seen.add(key)
+        scope = _project_source(text, name) if item["type"] in PERIOD else text
+        # 다른 사람에게 명시적으로 귀속된 작업은 모델이 기술 목록에 넣었더라도 근거에서 뺀다.
+        parts = re.split(r"(?<=[가-힣])\.\s*|[\n;]", scope)
+        own = "\n".join(part for part in parts if not re.search(
+            r"(?:팀원|동료|친구|타인)(?:들)?(?:이|가|만|은|는)\s", part)).casefold()
+        skills = [s.strip() for s in item["skills"] if _in_source(s, own)]
+        if item["type"] == "프로젝트" and item["output"]:
+            skills = _project_skills(scope, name, skills)
         rows.append(dict(type=item["type"], name=name,
-                         months=_months(item, source) if item["type"] in PERIOD else None,
+                         months=_months(item, _squash(scope)) if item["type"] in PERIOD else None,
                          output=item["output"] and item["type"] in PERIOD,
-                         skills=[s.strip() for s in item["skills"] if _in_source(s, source)]))
-    rows += _missed_certificates(text, rows)
+                         skills=skills))
+    rows += _missed_certificates(records, rows)
+    for title in dict.fromkeys(title for title, _ in dated):
+        if ("자격증", _squash(title)) not in seen:
+            rows.append(dict(type="자격증", name=title, skills=[], months=None, output=False))
     major = data["major"] if data["major"] and _squash(data["major"]) in source else None
     gpa, scale = _grade(data, text)
-    return dict(major=major, gpa=gpa, gpa_scale=scale, career=data["career"], evidence=rows)
+    return dict(major=major, gpa=gpa, gpa_scale=scale, evidence=rows, **_career(text, data["career"]))
 
 
 ENDINGS = {"강의": "강의 수강", "부트캠프": "부트캠프 수료", "인턴": "인턴 참여", "프로젝트": "프로젝트 경험", "수상": "수상 경험"}

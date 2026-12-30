@@ -1,0 +1,16 @@
+# OCI에서는 PC에서 올린 이미지를 사용한다. DB는 기존 Supabase에 연결한다.
+name: careerchat-oci
+services:
+  chatbot:
+    image: "${DOCKERHUB_USER:?Set DOCKERHUB_USER}/careerchat:${CAREERCHAT_TAG:?Set CAREERCHAT_TAG}"
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${OCI_BIND_IP:-127.0.0.1}:${OCI_PORT:-8501}:8501"
+    environment:
+      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:?Set OPENAI_API_KEY}"
+      LLM_MODEL: "${LLM_MODEL:-gpt-4o-mini}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-text-embedding-3-small}"
+      PGSSLMODE: require
+      PGCONNECT_TIMEOUT: "10"

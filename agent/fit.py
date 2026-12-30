@@ -8,7 +8,7 @@ from agent.conditions import (
     project_clauses, split_personal_condition, system_project_level, training_only,
 )
 from rag.competencies import split_evidence
-from rag.skill_match import Requirement, matches, matches_context, parse, requirement
+from rag.skill_match import OTHER_PERSON, Requirement, matches, matches_context, parse, requirement
 
 
 @dataclass(frozen=True)
@@ -127,8 +127,19 @@ def _internship(entry):
     return 50, "관련 인턴 참여 · 결과물 미확인"
 
 
+_GIT_MANAGEMENT = re.compile(
+    r"(?<![a-z0-9])git(?:hub|lab|\s*\(git(?:hub|lab)\))?(?![a-z0-9])"
+    r"(?:으로|로|에서|을|를)?\s*(?:(?:사용|활용|이용)(?:한|해|해서|하여)\s*)?"
+    r"(?:직접\s*)?(?:형상|버전)(?:을)?\s*관리"
+)
+
+
 def _partial_knowledge(need, text, actual, entry):
-    """이해를 묻는 복합 작업만 부분 인정한다. 별도 실무 경험이나 기간을 대신하지 않는다."""
+    """도구 사용과 일부 작업은 지식으로만 인정한다. 협업이나 전체 작업을 대신하지 않는다."""
+    if (need.skills == {"git", "collaboration"} and not need.review
+            and _GIT_MANAGEMENT.search(entry) and not OTHER_PERSON.search(entry)
+            and not re.search(r"예시|가정|https?://|하지\s*못|하지\s*않", entry)):
+        return "Git 형상관리 경험 · 협업 근거 확인 필요"
     if (need.action_operator != "AND" or len(need.actions) < 2
             or not re.search(r"이해(?!관계)|지식", text)
             or re.search(r"경험|실무|경력|인턴|프로젝트|\d+\s*(?:년|개월)", text)):

@@ -26,15 +26,21 @@ def from_table(table):
 
 
 def show_reader(dialog):
-    file = st.file_uploader("이력서 파일 (PDF, 워드)", type=["pdf", "docx"])
+    # 저장하거나 대화를 바꾼 뒤에는 이전 사람의 파일과 입력 원문도 비운다.
+    version = st.session_state.form_version
+    file = st.file_uploader("이력서 파일 (PDF, 워드)", type=["pdf", "docx"], key=f"resume_file-{version}")
+    text_key = f"resume_text-{version}"
     if st.button("예시 이력서 넣기", help="가상 인물의 이력서예요."):
-        st.session_state.resume_text = (HERE / "resume_example.txt").read_text(encoding="utf-8")
-    text = st.text_area("또는 이력서 내용 붙여넣기", key="resume_text", height=200)
+        st.session_state[text_key] = (HERE / "resume_example.txt").read_text(encoding="utf-8")
+    text = st.text_area("또는 이력서 내용 붙여넣기", key=text_key, height=200)
     st.caption("파일은 저장하지 않고, 찾은 이력만 이 브라우저에 저장해요. 전화번호와 이메일은 지우고 AI(OpenAI)로 보내지만, "
                "이름과 주소처럼 남는 내용이 있을 수 있으니 미리 지우고 넣어 주세요.")
     if not st.button("이력 찾기", type="primary"):
         return
+    history.clear_resume_editor()
     try:
+        if file and text.strip():
+            raise resume.ResumeError("이력서 파일과 입력한 내용 중 사용할 한 가지만 남겨 주세요.")
         if file:
             text = resume.read_file(file.name, file.getvalue())
         if len(text.strip()) < 20:
@@ -56,8 +62,8 @@ def show_reader(dialog):
         st.error("이력서를 읽는 중 문제가 생겼어요. 다시 시도하거나 아래 표에 직접 입력해 주세요.")
         return
     st.session_state.resume_rows = found["evidence"]
-    st.session_state.resume_basic = {k: found[k] for k in ("major", "gpa", "gpa_scale", "career") if found[k]}
-    st.session_state.resume_version = st.session_state.get("resume_version", 0) + 1
+    st.session_state.resume_basic = {k: found[k] for k in ("major", "gpa", "gpa_scale", "career", "experience_years")
+                                     if found.get(k) is not None}
     if found["evidence"]:
         st.success(f"이력 {len(found['evidence'])}개를 찾았어요. 아래에서 확인하고 저장해 주세요.")
     else:
@@ -84,16 +90,29 @@ def main():
             "결과물": st.column_config.CheckboxColumn(width=85, help="보여줄 수 있는 결과물이 있으면 체크해 주세요."),
         })
     st.caption("수업·부트캠프·공모전에서 한 것은 '프로젝트', 혼자 취미로 만든 것은 '개인 프로젝트'예요.")
+    if rows is not None:
+        st.caption("저장하면 이 이력서로 기본 프로필을 교체하고 새 대화를 시작해요. 이전 대화와 당시 이력은 그대로 남아요.")
     if st.button("프로필에 저장", type="primary"):
-        basic = st.session_state.pop("resume_basic", {})
-        if basic.get("career") == "신입":
-            basic["experience_years"] = 0
-        dialog.profile = resume.apply(dict(dialog.profile, **basic), from_table(table))
+        entries = from_table(table)
+        if rows is not None:
+            # 새 문서에는 과거 대화에서만 추가한 경험이나 검색 조건을 합치지 않는다.
+            profile = resume.apply(st.session_state.resume_basic, entries)
+            if not profile["evidence"] and not st.session_state.resume_basic:
+                st.error("새 이력이 비어 있어요. 표에 한 가지 이상 입력한 뒤 저장해 주세요.")
+                return
+            if profile.get("career") == "신입":
+                profile["experience_years"] = 0
+            dialog.reset()
+            dialog.profile.update(profile)
+            st.session_state.book["active"] = None
+            st.session_state.pop("pending", None)
+        else:
+            # 현재 표만 고친 경우에는 선택 공고와 대화에서 추가한 경험을 유지한다.
+            dialog.profile = resume.apply(dialog.profile, entries)
         history.snapshot(st.session_state.book, dialog, save_profile=True)
         history.persist()
         st.session_state.form_version += 1
-        st.session_state.resume_rows = None
-        st.session_state.resume_version = st.session_state.get("resume_version", 0) + 1
+        history.clear_resume_editor()
         st.session_state.resume_saved = len(dialog.profile["evidence"])
         st.rerun()
     saved = st.session_state.get("resume_saved")  # 브라우저 저장이 끝나면 화면이 다시 그려지므로 지우지 않는다

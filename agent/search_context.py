@@ -50,7 +50,7 @@ def _certificate_filters(args, changes, message):
     for cert in CERTIFICATE.finditer(message):
         tail = message[cert.end():]
         kind = re.match(r"\s*(?:자격증)?(?:을|를|이|가)?\s*(?:있으면\s*)?(우대|필수)", tail)
-        if not kind or re.match(r"\s*(?:아닌|아니|아님|말고|제외|빼|해제)", tail[kind.end():]):
+        if not kind or NEGATIVE_REQUIREMENT.match(tail) or re.match(r"\s*말고", tail[kind.end():]):
             continue
         args["requirement_type"] = "preferred" if kind[1] == "우대" else "required"
         _require_term(args, changes, message, "certificates", cert.group())
@@ -98,6 +98,34 @@ TRACK_INTRO = re.compile(
     r"^\s*(?:저는|나는|전|난)?\s*(신입|경력)(?:직)?(?:인데요?|이고|입니다|이에요|이야)[\s,.!?]*"
 )
 TRACK_APPLICATION = re.compile(r"(신입|경력)(?:직)?으로\s*지원(?:이?\s*가능|할\s*수\s*있|하고\s*싶|[.!?]*$)")
+PROFILE_PREFIX = re.compile(r"^\s*(?:내|제)\s*(?:이력(?:서)?|프로필|스펙|역량|조건)에\s*맞는\s*")
+KEEP_CONDITIONS = re.compile(r"조건[은을]?\s*(?:그대로\s*)?유지(?:하고(?!\s*싶)|하면서|해서|한\s*채)")
+TECH_SCOPE = re.compile(rf"(?:{TECH.pattern})[을를]?\s*(?:쓰는|사용하는|활용하는)\s+", re.I)
+NEGATIVE_REQUIREMENT = re.compile(
+    r"^\s*(?:자격증)?[을를이가은는]?\s*(필수|우대)(?:사항|요건)?(?:인|하는)?\s*"
+    r"(조건|공고|회사|포지션)?[을를이가은는만]?\s*(빼|제외|해제|풀어|아닌|아니|아님)"
+)
+
+
+def _negative_requirement(args, message, previous):
+    """기존 조건을 해제하는 것과 특정 요건의 공고를 제외하는 것을 구별한다."""
+    for field, pattern in (("certificates", CERTIFICATE), ("skills", TECH)):
+        for token in pattern.finditer(message):
+            negative = NEGATIVE_REQUIREMENT.match(message[token.end():])
+            if not negative:
+                continue
+            if negative[2] != "조건" and negative[3] not in ("해제", "풀어"):
+                return (f"‘{token.group()} {negative[1]}’ 공고만 제외하는 검색은 아직 지원하지 않아요. "
+                        f"기존 조건만 지우려면 ‘{token.group()} {negative[1]} 조건 해제’라고 말씀해 주세요.")
+            if (previous and [skill_key(t) for t in previous.get(field, [])] == [skill_key(token.group())]
+                    and not pattern.search(message, token.end())):
+                args["mode"] = "refine"
+                clear = args.setdefault("clear", [])
+                for key in (field, "requirement_type"):
+                    args.pop(key, None)
+                    if key not in clear:
+                        clear.append(key)
+            return None
 
 
 def _apply_track(args, career, message):
@@ -113,6 +141,20 @@ def _apply_track(args, career, message):
 
 def _check_scope(args, message, *, job_search=False):
     if job_search:
+        # '서울 말고 부산으로'에서 기존 지역을 다시 적용하지 않는다. 다중 지역과 상세 주소는 도구를 따른다.
+        areas = list(AREA.finditer(message))
+        if (len(areas) == 2 and re.fullmatch(r"[은는]?\s*(?:말고|대신)\s*", message[areas[0].end():areas[1].start()])
+                and re.match(r"\s*(?:[.!?]|$|신입|경력|공고|채용|(?:으?로|에서)\s*(?:바꿔|변경|찾아|검색|추천|보여))",
+                             message[areas[1].end():])):
+            args.setdefault("filters", {})["location"] = areas[1][1]
+            args.pop("add_locations", None)
+            message = message[areas[1].start():]
+        switch = re.search(r"(경력|신입)직?\s*(?:말고|대신)\s*(경력|신입)직?\s*(?:(\d{1,2})\s*년)?"
+                           r"(?=\s*(?:으?로\s*(?:바꿔|변경)|공고|채용|[.!?]|$))", message)
+        if switch and switch[1] != switch[2]:
+            _apply_track(args, switch[2], message)
+            if switch[2] == "경력" and switch[3]:
+                args["filters"]["experience_years"] = float(switch[3])
         # "경력직 말고 신입으로 지원"처럼 전형을 바꿀 때만 앞의 제외 조건을 걷어 낸다.
         message = re.sub(r"(?<![가-힣])(?:경력직?\s*말고\s*(?=신입)|신입직?\s*말고\s*(?=경력))", "", message)
     if re.search("제외|빼고|말고|해제|풀어|아닌|아니|대신", message):
@@ -120,6 +162,11 @@ def _check_scope(args, message, *, job_search=False):
     # 자기소개를 떼고 "서울경기권 백엔드 개발자 공고"의 지역과 직무를 복원한다.
     intro = TRACK_INTRO.match(message) if job_search else None
     text = region_text(message[intro.end():] if intro else message)
+    if job_search:
+        # '내 이력에 맞는'과 '조건은 유지하고'를 빼면 지역·전형·직무가 공고 앞에 남는다.
+        text = KEEP_CONDITIONS.sub(" ", PROFILE_PREFIX.sub("", text), count=1)
+        # '서울에서 SQL을 쓰는 신입 공고'의 지역과 전형을 복원할 때만 중간 기술 문구를 걷어 낸다.
+        text = TECH_SCOPE.sub("", text)
     roles = list(ROLE_WORD.finditer(text))
     clear = args.get("clear", [])
     intern = re.search(
@@ -129,6 +176,7 @@ def _check_scope(args, message, *, job_search=False):
             and not re.search(r"정규직|계약직|체험형|전환형|또는|혹은", text)):
         kind = {None: "인턴", "일반": "일반 인턴"}.get(intern[1], "채용연계형 인턴")
         args.setdefault("filters", {})["employment_type"] = kind
+        text = re.sub(r"(?:채용\s*연계형?|일반)?\s*인턴(?:십)?\s*(?=(?:채용\s*)?공고)", " ", text)
     if (len(roles) == 1 and "role" not in clear and args.get("skill") != roles[0][1]
             and re.match(r"\s*(?:(?:신입|경력)직?\s*)?(?:채용\s*)?공고", text[roles[0].end():])):
         role = roles[0][1]
@@ -174,7 +222,7 @@ def statistics_followup(message, previous):
     skill = re.escape("".join(scope["skill"].split()).casefold())
     match = re.fullmatch(
         rf"(?:그중(?:에서?)?(?:은|는)?|그럼)(?:{skill}[을를이가]?)?"
-        r"(우대|필수)(?:사항|요건|조건)?(?:하는|인|로요구하는|인경우)?(?:공고|포지션)?만?[은는]?"
+        r"(우대|필수)(?:사항|요건|조건)?(?:하는|인|로요구하는|인경우)?(?:공고|포지션|곳|건)?만?[은는]?"
         r"(?:몇(?:개|건)(?:이?야|인가요|예요|이에요)?|(?:비율|건수|개수)[은는가]?(?:얼마야|알려줘)?)",
         compact)
     if not match:
@@ -192,7 +240,26 @@ def check_statistics_request(args, message, previous=None):
     if restored is not None:
         args.clear()
         args.update(restored)
-    elif not args:
+    else:
+        # '서울 신입 공고에서 SQL은 몇 개야?'는 공고 목록이 아니라 별도 모집단의 수를 묻는다.
+        # 지역·전형과 기술 한 가지로 한정해 직전 검색 직무나 이력 조건이 섞이지 않게 한다.
+        text = region_text(message.strip())
+        area = AREA.match(text)
+        rest = text[area.end():].removeprefix("에서").strip() if area else text
+        count = re.fullmatch(
+            r"(?:(신입|경력)직?\s*)?(?:채용\s*)?공고(?:에서|에|중)\s*(.+?)[은는이가]?\s*"
+            r"몇\s*(?:개|건)(?:이?야|인가요|이에요|예요)?[.?!~]*", rest)
+        if count:
+            skill = count[2].strip()
+            if TECH.fullmatch(skill) or CERTIFICATE.fullmatch(skill):
+                args.clear()
+                args["skill"] = skill
+                if area:
+                    args["filters"] = {"location": area[1]}
+                if count[1]:
+                    args.setdefault("filters", {})["career"] = count[1]
+                return
+    if not args:
         return
 
     filters = args.get("filters", {})
@@ -217,8 +284,20 @@ def check_statistics_request(args, message, previous=None):
         filters.setdefault("role", "전산직")
 
 
-def check_search_request(args, message):
+def check_search_request(args, message, previous=None):
     """도구가 놓치거나 프로필과 뒤바꾼 명시적 공고 조건만 원문과 대조한다."""
+    hint = _negative_requirement(args, message, previous)
+    if hint:
+        return hint
+    if previous and KEEP_CONDITIONS.search(message):
+        # 조건 유지는 직전 결과 수로 후보를 제한하라는 뜻이 아니다.
+        if not re.search(r"그\s*중|중에서|\s중\b|목록|결과|안에서|내에서|추천해?\s*준|추천한", message):
+            args["mode"] = "refine"
+        if re.search(r"일반\s*(?:검색|추천|조회)|(?:프로필|이력(?:서)?|맞춤)[은는을를]?\s*(?:제외|빼고|말고|없이)", message):
+            args["use_profile"] = False
+        elif (previous.get("use_profile") and "추천" in message
+              and not re.search(r"무관|상관없이|하지\s*마|제외|빼고|말고|없이", message)):
+            args["use_profile"] = True
     count = re.search(r"(?:공고|포지션|일자리|기업|회사|상위)(?:를|을)?\s*(\d{1,2})\s*(?:건|개(?!월)|곳)", message)
     if count and 1 <= int(count[1]) <= 20:
         args["top_k"] = int(count[1])

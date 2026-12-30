@@ -112,11 +112,20 @@ def sync(dialog):
         st.sidebar.caption("이 브라우저에 프로필과 대화가 저장돼요. 공용 PC에서는 사용에 주의하세요.")
 
 
+def clear_resume_editor():
+    """이력서 검토용 임시 표와 기본 정보가 다른 대화로 넘어가지 않게 한다."""
+    state = st.session_state
+    for field in ("resume_rows", "resume_basic", "resume_saved"):
+        state.pop(field, None)
+    state.resume_version = state.get("resume_version", 0) + 1
+
+
 def switch(dialog, key=None):
     """버튼 콜백에서 대화를 전환한다. 콜백 뒤 Streamlit이 화면을 다시 그린다."""
     state = st.session_state
     state.book["active"] = key
     restore(dialog, state.book)
+    clear_resume_editor()
     state.pop("pending", None)
     state.form_version += 1
     persist()

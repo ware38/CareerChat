@@ -25,6 +25,101 @@ class FakeClient:
 
 
 class ResumeTest(unittest.TestCase):
+    def test_total_experience_is_preserved_for_career_switch(self):
+        text = ("가상 지원자 윤하늘 | 경력직 DBA\n총 경력 3년 / 전공 컴퓨터공학\n보유 자격증 SQLD\n"
+                "취득 예정 자격증 정보처리기사\n업무 프로젝트: 주문 DB 성능 개선\n"
+                "2024.01 ~ 2026.12 PostgreSQL에서 실행 계획을 분석하고 느린 쿼리를 튜닝했어요. 월간 백업 복원 테스트도 담당했습니다.")
+        client = FakeClient([item("프로젝트", "주문 DB 성능 개선", ["PostgreSQL"], output=True)])
+        for label, expected in (("총 경력 3년", 3), ("총경력: 2년 6개월", 2.5)):
+            found = extract(text.replace("총 경력 3년", label), client)
+            profile = apply(found, found["evidence"])
+            self.assertEqual((profile["career"], profile["experience_years"]), ("경력", expected))
+            self.assertEqual(profile["certificates"], ["SQLD"])
+        for label in ("프로젝트 경력 3년", "총 경력 3년 이상", "총 경력 3년 14개월", "2024.01 ~ 2026.12"):
+            self.assertNotIn("experience_years", extract(text.replace("총 경력 3년", label), client))
+        for header in ("지원 구분: 신입", "신입 개발자", "신입"):
+            fresh = extract(f"{header}\n총 경력 1년\n부트캠프 프로젝트 12개월", client)
+            self.assertEqual(fresh["career"], "신입")
+            self.assertNotIn("experience_years", fresh)
+
+    def test_analyst_profile_keeps_earned_cert_and_excludes_teammate_work(self):
+        text = ("가상 지원자 이가람 | 데이터 분석가 | 신입\n전공 통계학과, 졸업예정\n"
+                "자격증: SQLD 취득, 정보처리기사 응시 예정, ADsP 미취득\n수강: 회귀분석 (Python, pandas)\n"
+                "2026.03 ~ 2026.06 | 팀 프로젝트 | 쇼핑몰 고객 이탈 분석\n"
+                "Python과 pandas로 고객을 분류하고 SQL로 월별 매출 집계 쿼리를 작성했습니다. Tableau 대시보드를 직접 제작했습니다.\n"
+                "Java 서버 구현은 다른 팀원이 담당했습니다.")
+        client = FakeClient([item("프로젝트", "쇼핑몰 고객 이탈 분석", ["SQL", "Python", "pandas", "Tableau", "Java"],
+                                  "2026-03", "2026-06", output=True),
+                             item("자격증", "ADsP"), item("자격증", "정보처리기사")])
+        client.data["career"] = "경력"
+        found = extract(text, client)
+        profile = apply(found, found["evidence"])
+        self.assertEqual(profile["career"], "신입")
+        self.assertNotIn("experience_years", profile)
+        self.assertEqual(profile["certificates"], ["SQLD"])
+        self.assertEqual(profile["skills"], ["SQL", "Python", "pandas", "Tableau"])
+        self.assertEqual(found["evidence"][0]["months"], 4)
+
+    def test_docx_two_projects_do_not_share_technologies_or_dates(self):
+        rows = [
+            ("지원 구분", "신입"),
+            ("2026.01 ~ 2026.02", "행사 소개 페이지", "JavaScript 개발"),
+            ("2026.03 ~ 2026.06", "정산 서비스", "Python으로 REST API를 구현함"),
+            ("자격증", "SQLD"),
+        ]
+        xml = "".join("<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{c}</w:t></w:r></w:p></w:tc>"
+                                         for c in row) + "</w:tr>" for row in rows)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as docx:
+            ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            docx.writestr("word/document.xml", f'<w:document xmlns:w="{ns}"><w:tbl>{xml}</w:tbl></w:document>')
+        text = read_file("이수진.docx", buf.getvalue())
+        skills = ["JavaScript", "Java", "Python", "REST API", "SQL"]
+        client = FakeClient([item("프로젝트", title, skills, "2026-03", "2026-06", output=True)
+                             for title in ("행사 소개 페이지", "정산 서비스")])
+        client.data["career"] = "경력"
+        found = extract(text, client)
+        self.assertEqual(found["career"], "신입")
+        first, second, cert = found["evidence"]
+        self.assertEqual((first["skills"], first["months"]), (["JavaScript"], None))
+        self.assertEqual((second["skills"], second["months"]), (["Python", "REST API"], 4))
+        self.assertEqual(cert["name"], "SQLD")
+
+    def test_project_bullets_are_kept_with_the_correct_row(self):
+        text = "2026.01 | 주문 서비스 (교내)\n- Python으로 서버 개발\n2026.02 | 다른 앱 | Java"
+        client = FakeClient([item("프로젝트", "주문 서비스", ["Java", "Python"])])
+        saved, = extract(text, client)["evidence"]
+        self.assertEqual(saved["skills"], ["Python"])
+
+    def test_certificates_on_one_line_keep_earned_and_drop_pending(self):
+        text = "지원유형: 경력\n자격증\nSQLD 취득, 정보처리기사 응시 예정\nADsP 미취득\n전산회계 2급 | 필기 합격"
+        for names in ([], ["SQLD 취득"], ["SQLD", "정보처리기사", "ADsP", "전산회계"]):
+            found = extract(text, FakeClient([item("자격증", name) for name in names]))
+            self.assertEqual(found["career"], "경력")
+            self.assertEqual(apply({}, found["evidence"])["certificates"], ["SQLD"])
+
+    def test_certificate_title_and_abbreviation_are_not_two_qualifications(self):
+        text = "자격증\nSQL 개발자(SQLD) 취득\n컴퓨터활용능력 1 급 보유\n비고\n인턴 경력"
+        names = ["SQL 개발자", "SQLD", "SQL 개발자(SQLD)", "컴퓨터활용능력", "컴퓨터활용능력 1급"]
+        found = extract(text, FakeClient([item("자격증", name) for name in names]))
+        self.assertEqual(found["career"], "신입")
+        self.assertEqual(apply({}, found["evidence"])["certificates"], ["SQLD", "컴퓨터활용능력 1급"])
+
+    def test_rest_work_is_only_recovered_from_the_same_project(self):
+        name = "공동구매 서비스 백엔드 개발"
+        row = item("프로젝트", name, ["Java", "Spring Boot"], output=True)
+        for task, expected in [
+            ("REST API를 구현하고 MySQL로 중복 주문을 방지", True),
+            ("REST API를 구현할 계획", False),
+            ("REST API를 구현하지 않았음", False),
+            ("팀원이 REST API를 구현했음", False),
+            ("주문 API를 구현했음\n다른 프로젝트 | REST API를 구현했음", False),
+        ]:
+            with self.subTest(task=task):
+                text = f"2026.07 ~ 2026.10 | {name} [4인 팀] Java와 Spring Boot로 {task}"
+                saved, = extract(text, FakeClient([row]))["evidence"]
+                self.assertEqual("REST API" in saved["skills"], expected)
+
     def test_원문에_없는_이력과_기술은_버린다(self):
         client = FakeClient([item("자격증", "SQLD"), item("자격증", "정보처리기사"), item("자격증", "SQLD"),
                              item("부트캠프", "AI 데이터 분석 부트캠프", ["Python", "Spark"], "2025-07", "2025-12")], "경영학과")
@@ -72,6 +167,19 @@ class ResumeTest(unittest.TestCase):
         rows = [item("자격증", n) for n in ("SQLD", "ADsP 응시 예정", "ADsP", "정보처리기사")]
         found = extract(text, FakeClient(rows))["evidence"]
         self.assertEqual([r["name"] for r in found], ["SQLD", "컴퓨터활용능력 1급"])
+
+    def test_자격증_표의_정식명과_약칭은_정식명_하나로_저장한다(self):
+        title = "Cloud Certified Developer - Associate"
+        label = f"{title} (CC DA)"
+        text = f"자격증\n2025.09 | SQLD\n2026.05 | {label}\n교육 및 인턴\n2026.06 | Data Course (DC)"
+        for names in ([], [label], ["CC DA"], [title, "CC DA", label]):
+            with self.subTest(names=names):
+                found = extract(text, FakeClient([item("자격증", n) for n in names]))
+                self.assertCountEqual(apply({}, found["evidence"])["certificates"], ["SQLD", title])
+
+    def test_준비중인_자격증과_일반_약어를_이력으로_추가하지_않는다(self):
+        text = "프로젝트\n2026.03 | Payroll Service (PS)\n자격증\n2026.09 | 응시 예정 Cloud Associate (CA)"
+        self.assertEqual(extract(text, FakeClient([]))["evidence"], [])
 
     def test_연락처는_AI에_보내지_않는다(self):
         text = "이력서 010-1234-5678 / 02) 123-4567 / +82 10 1234 5678 / me.a@mail.co.kr / 010203-3123456 / 2025.07 ~ 2025.12"
