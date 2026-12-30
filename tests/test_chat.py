@@ -1530,6 +1530,7 @@ class ChatTest(unittest.TestCase):
                  "Git으로 형상관리도 직접 수행했어. 직무적합도 재분석 해줘")
         second = ("HTML5, CSS3, JavaScript 강의를 수강했어. React와 TypeScript로 쇼핑몰 프론트엔드를 직접 개발하고 운영했어. "
                   "Git(GitHub)을 활용한 협업을 직접 수행했어. 직무적합도 재분석 해줘")
+        direct = second.replace(" 강의를 수강했어", "로 쇼핑몰 화면을 직접 개발했어")
         for tool, args in [
             ("analyze_skills", {}),
             ("save_profile", {"skills": ["HTML", "CSS", "JavaScript", "Git"]}),
@@ -1537,7 +1538,11 @@ class ChatTest(unittest.TestCase):
             ("get_job_detail", {}),
             ("get_skill_stats", {"skill": "Git"}),
         ]:
-            for message, expected in [(first, [100, 0, 50]), (second, [50, 100, 100])]:
+            for message, expected, checks in [
+                (first, [100, 0, 50], ["unknown", "unknown", "unknown"]),
+                (second, [50, 100, 100], ["unknown", "met", "met"]),
+                (direct, [100, 100, 100], ["met", "met", "met"]),
+            ]:
                 with self.subTest(tool=tool, message=message):
                     dialog = Dialog(partial(chat, delegate_actions=True), partial(analyze_skills, include_fit=True),
                                     self.roadmap.build_roadmap)
@@ -1549,11 +1554,11 @@ class ChatTest(unittest.TestCase):
                     self.assertEqual(dialog.job_id, 42)
                     self.assertEqual(plan["analysis"]["fit"]["rate"], 0)
                     self.assertEqual(dialog.profile["projects"], message.split(". ")[:-1])
+                    self.assertEqual([c["result"] for c in turn["reply"]["checks"]], checks)
                     for need, score in zip(requirements, expected):
                         self.assertIn(f"{need} · {score}점", turn["reply"]["answer"])
                     if message == first:
                         self.assertIn("협업 근거 확인 필요", turn["reply"]["answer"])
-                        self.assertEqual(turn["reply"]["checks"][2]["result"], "unknown")
                         self.tool("analyze_skills")
                         both = dialog.ask(second)["reply"]["answer"]
                         self.assertIn("직무적합도 100%", both)

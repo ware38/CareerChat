@@ -52,8 +52,9 @@ class JobFit:
         if not self.items:
             return "직무적합도 산정 보류 · 필수 요건에서 평가할 역량을 찾지 못했습니다."
         count = sum(item.points is not None for item in self.items)
-        return (f"직무적합도 {round(self.rate * 100, 1):g}% · 필수 역량 {len(self.items)}개 중 {count}개 근거 확인, "
-                f"확인 필요 {len(self.items) - count}건")
+        summary = f"직무적합도 {round(self.rate * 100, 1):g}% · 필수 역량 {len(self.items)}개 중 {count}개 근거 확인"
+        missing = len(self.items) - count
+        return summary + (f", 역량 근거 확인 필요 {missing}건" if missing else "")
 
 
 # 지원 자격은 checks에서 별도로 판정한다. 프로젝트로 학력이나 경력 연수를 대체하지 않는다.

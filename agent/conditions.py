@@ -2,7 +2,7 @@
 import re
 
 from rag.profile import CERTIFICATE, TECH, skill_key
-from rag.skill_match import TOOLS, matches, normalize, requirement
+from rag.skill_match import GIT_TOOL, OTHER_PERSON, TOOLS, matches, normalize, requirement
 
 # '4년제'와 '2027년 졸업'은 업무 수행 기간이 아니다.
 DURATION = re.compile(r"(?<!\d)(?:\d{1,2}\s*년(?!제|도)|\d{1,3}\s*개\s*월)")
@@ -188,6 +188,7 @@ TRAINING = re.compile(r"강의|강좌|수강|교육|이수|수료|부트캠프|�
 _COURSE_ENDINGS = ("· 강의 수강", "· 부트캠프 수료")
 UNCERTAIN = re.compile(
     r"예정|계획|희망|목표|관심|준비\s*중|(?:하|해\s*보)(?:고\s*싶|려(?:고|는|\b))|"
+    r"(?:할|해\s*볼)\s*(?:거야|거예요|겁니다|생각)|예제(?:를|만)?\s*(?:봤|보았|읽)|"
     r"못\s*했|않았|하지\s*않|모르겠|미수료|안\s*했|담당하지|없|팀원(?:만|이)|동료(?:만|가)|"
     r"다른 사람이|타인|미경험|미사용|미보유|못\s*해|안\s*(?:함|써|해)|하지\s*못"
 )
@@ -209,8 +210,10 @@ def project_clauses(project):
 
 
 def training_only(part):
-    return part.endswith(_COURSE_ENDINGS) or (
-        TRAINING.search(part) is not None and not re.search(r"직접|본인|담당|결과물", part))
+    # '직접 개발하는 강의를 수강'에서 직접은 수강생이 아닌 강의 내용을 수식한다.
+    return (part.endswith(_COURSE_ENDINGS)
+            or re.search(r"하는\s*(?:강의|강좌|수업)(?:를|을|만)?\s*(?:수강|들었|이수)", part) is not None
+            or (TRAINING.search(part) is not None and not re.search(r"직접|본인|담당|결과물", part)))
 
 
 # 기술 태그에서 빠질 수 있는 조건이 있으면 점수와 관계없이 원문을 확인하도록 한다.
@@ -225,6 +228,17 @@ _GIT_TEAMWORK = re.compile(
     r"git(?:\s*\((github|gitlab)\)|(hub|lab))?(?:을|를)?\s*(?:활용한|이용한|기반)?\s*"
     r"협업\s*경험(?:자|이\s*(?:있는|있으신)\s*분)?"
 )
+_FRONTEND = r"(?:프론트\s*엔드|front[ -]?end)"
+_FRONTEND_WORK = re.compile(
+    rf"{_STACK_TERM}(?:\s*(?:[,·ㆍ]|및|와|과)\s*{_STACK_TERM})*(?:을|를)?\s*"
+    rf"(?:활용한|이용한|기반의?)?\s*{_FRONTEND}\s*개발\s*(?:[·ㆍ/]|및|과)\s*운영\s*"
+    r"경험(?:자|이\s*(?:있는|있으신)\s*분)?"
+)
+_WEB_STANDARDS = re.compile(
+    r"웹\s*표준\s*\(\s*html\s*[,·ㆍ]\s*css\s*[,·ㆍ]\s*javascript(?:\s*es6\+?)?\s*\)"
+    r"(?:에\s*대한)?\s*이해(?:도)?(?:를\s*(?:갖추신|보유하신)\s*분)?"
+)
+_SCREEN = re.compile(rf"화면|웹\s*(?:페이지|사이트)|{_FRONTEND}|(?<![a-z])ui(?![a-z])")
 _REST_WORK = re.compile(
     rf"(?:{_STACK_TERM}(?:\s*(?:및|와|과)\s*{_STACK_TERM})*(?:을|를)?\s*(?:활용한|기반의?)?\s*"
     r"백엔드\s*서비스\s*(?:및|와|과)\s*)?"
@@ -273,6 +287,16 @@ def system_project_level(text, projects):
     return level
 
 
+def _direct_work(need, projects):
+    """같은 수행 문장에 기술과 작업이 모두 있고 본인이 한 일인 경우만 사용한다."""
+    for entry, actual in projects:
+        if (UNCERTAIN.search(entry) or OTHER_PERSON.search(entry) or training_only(entry)
+                or re.search(r"보조|참관|참여만|예시|가정|[?]|않|(?:안|못)\s*해", entry)):
+            continue
+        if matches(need, actual, entry):
+            yield entry, actual.actions
+
+
 def technical_proof(evidence, projects):
     """원문 전체를 설명하는 한 작업만 인정한다. 서로 다른 프로젝트의 단서는 합치지 않는다."""
     need = requirement(evidence)
@@ -285,11 +309,24 @@ def technical_proof(evidence, projects):
     git = _GIT_TEAMWORK.fullmatch(text)
     if git:
         platform = git[1] or ("git" + git[2] if git[2] else "git")
-        for entry, actual in projects:
-            if (platform in entry and "리뷰" in actual.actions and not UNCERTAIN.search(entry)
-                    and not training_only(entry) and matches(need, actual, entry)):
+        for entry, actions in _direct_work(need, projects):
+            if (actions.intersection({"리뷰", "협업"})
+                    and (platform == "git" or any(m[0] == platform for m in GIT_TOOL.finditer(entry)))):
                 return "met", ""
-        return "unknown", "Git으로 함께 작업한 사례와 본인이 작성하거나 리뷰한 변경 내역 확인"
+        return "unknown", "Git을 활용해 직접 협업하거나 팀원의 코드를 리뷰한 경험 확인"
+    if re.search(_FRONTEND, text) and _FRONTEND_WORK.fullmatch(TECH.sub("기술", text)):
+        # matches가 같은 작업의 기술 조합과 개발·운영 두 동작을 모두 검사한다.
+        if any(re.search(_FRONTEND, entry) for entry, _ in _direct_work(need, projects)):
+            return "met", ""
+        return "unknown", "공고에 나온 기술로 프론트엔드를 직접 개발하고 운영한 경험 확인"
+    if _WEB_STANDARDS.fullmatch(text):
+        # 웹 표준 이해에 한해 화면 구현으로 지식을 인정한다. 별도 ES6+ 사용 요건은 제외한다.
+        versions = re.findall(r"\b(?:html5|css3)\b", evidence.casefold())
+        for entry, actions in _direct_work(need, projects):
+            if (actions.intersection({"개발", "제작"}) and _SCREEN.search(entry)
+                    and all(version in entry for version in versions)):
+                return "met", ""
+        return "unknown", "HTML, CSS, JavaScript를 함께 사용해 직접 화면을 구현한 경험 확인"
     if not need.concepts:
         return None
     if _DB_KNOWLEDGE.fullmatch(text):

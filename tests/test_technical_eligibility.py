@@ -11,9 +11,66 @@ LOCK = "RDBMS Lock 메커니즘 및 트랜잭션 격리 수준에 대한 이해�
 LOCK_WORK = "MySQL에서 잠금과 트랜잭션 격리수준을 테스트했어"
 BACKEND = "Java 및 Spring(Spring Boot)을 활용한 백엔드 서비스 및 REST API 개발 경험이 있으신 분"
 BACKEND_WORK = "Java와 Spring Boot로 백엔드 서비스와 REST API를 직접 개발했어"
+WEB = "웹 표준(HTML5, CSS3, JavaScript ES6+)에 대한 이해를 갖추신 분"
+FRONT = "React, TypeScript를 활용한 프론트엔드 개발·운영 경험이 있으신 분"
+GIT = "Git(GitHub)을 활용한 협업 경험이 있으신 분"
+SCREEN_WORK = "HTML5, CSS3, JavaScript로 쇼핑몰 화면을 직접 개발했어"
+FRONT_WORK = "React와 TypeScript로 쇼핑몰 프론트엔드를 직접 개발하고 운영했어"
+GIT_WORK = "Git(GitHub)을 활용한 협업을 직접 수행했어"
 
 
 class TechnicalEligibilityTest(unittest.TestCase):
+    def test_reassessment_counts_conditions_separately_from_competencies(self):
+        requirements = [
+            "웹 애플리케이션 개발·운영 경험(신입~8년 이하) 또는 이에 준하는 역량을 보유하신 분",
+            WEB, FRONT, BACKEND, "Oracle 등 RDBMS 설계 및 SQL 활용이 가능하신 분", GIT,
+            "웹 서비스의 기본 동작 원리(HTTP, 네트워크, 브라우저)에 대한 이해를 갖추신 분",
+        ]
+        job = dict(role="백엔드", posting_job_id=101, requirements=[
+            dict(kind="required", name=t, evidence=t, applies_to="공통") for t in requirements])
+        profile = dict(career="신입", skills=["SQL", "네트워크"], projects=[BACKEND_WORK])
+        initial = analyze_skills(101, profile, job=job, include_fit=True)
+        profile["projects"].extend([SCREEN_WORK, FRONT_WORK, GIT_WORK])
+        updated = analyze_skills(101, profile, job=job, include_fit=True)
+        self.assertEqual(initial["fit"]["rate"], 3 / 7)
+        self.assertEqual(sum(c["result"] == "met" for c in initial["checks"]), 1)
+        self.assertEqual(updated["fit"]["rate"], 6 / 7)
+        self.assertEqual([c["result"] for c in updated["checks"]],
+                         ["unknown", "met", "met", "met", "unknown", "met", "unknown"])
+        self.assertIn("직무적합도 85.7%", updated["answer"])
+        self.assertIn("필수 요건 충족률 57.1% · 필수 7건 중 4건 충족", updated["answer"])
+        self.assertNotIn("확인 필요 0건", updated["answer"])
+        self.assertNotIn("원문 조건은 추가 확인 필요", updated["answer"])
+        for i in (1, 2, 3, 5):
+            self.assertEqual(updated["fit"]["check_notes"][i], "")
+            self.assertIn('class="cc-tag met"', _check_row(updated["checks"][i]))
+
+    def test_direct_work_is_specific_to_the_whole_requirement(self):
+        course = SCREEN_WORK.replace("개발했어", "개발하는 강의를 수강했어")
+        self.assertEqual(self.analyze(WEB, course, "unknown"), [50])
+        for need, work in [
+            (WEB, "HTML5, CSS3, JavaScript 강의를 수강했어"),
+            (WEB, SCREEN_WORK.replace("CSS3", "CSS")),
+            (WEB, SCREEN_WORK.replace("개발했어", "개발 예제를 봤어")),
+            (WEB, "HTML5, CSS3로 화면을 구현했어. JavaScript로 다른 화면을 개발했어"),
+            (WEB, "팀원이 " + SCREEN_WORK),
+            (WEB, SCREEN_WORK.replace("직접 개발했어", "개발하고 싶어")),
+            (WEB + " 및 웹 접근성 검수 경험", SCREEN_WORK),
+            ("JavaScript ES6+ 모듈 개발 경험", SCREEN_WORK),
+            (FRONT, FRONT_WORK.replace("개발하고 운영", "개발")),
+            (FRONT, FRONT_WORK.replace("TypeScript", "JavaScript")),
+            (FRONT, FRONT_WORK.replace("프론트엔드", "백엔드")),
+            (FRONT, FRONT_WORK.replace("운영했어", "운영하지 않았어")),
+            (FRONT, FRONT_WORK.replace("운영했어", "운영할 거야")),
+            (FRONT, "React와 TypeScript로 프론트엔드 개발·운영 강의를 수강했어"),
+            (FRONT + " (3년 이상)", FRONT_WORK),
+            (GIT, GIT_WORK.replace("GitHub", "GitLab")),
+            (GIT, "팀원이 " + GIT_WORK),
+            (GIT, "GitHub에서 버전 관리를 수행했어"),
+        ]:
+            with self.subTest(need=need, work=work):
+                self.analyze(need, work, "unknown")
+
     def test_git_review_proves_collaboration_only_for_the_named_tool(self):
         need = "Git(GitHub)을 활용한 협업 경험이 있으신 분"
         work = "GitHub에서 팀원들과 풀 리퀘스트로 코드를 리뷰했고, Docker로 서비스를 AWS EC2에 배포했어."
